@@ -1,0 +1,1 @@
+{"name":"poetry-kitab-demo-video","private":true,"type":"module","scripts":{"render":"node render.mjs"},"dependencies":{"playwright-core":"1.64.1"}}

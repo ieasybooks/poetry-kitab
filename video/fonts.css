@@ -1,0 +1,9 @@
+@font-face{font-family:"Poetry Kitab";src:url("/dist/PoetryKitab.woff2") format("woff2")}
+@font-face{font-family:"Kitab";src:url("/base/Kitab-Regular.woff2") format("woff2")}
+@font-face{font-family:"Plex";src:url("/web/fonts/IBMPlexSansArabic-Regular.woff2") format("woff2");font-weight:400}
+@font-face{font-family:"Plex";src:url("/web/fonts/IBMPlexSansArabic-Medium.woff2") format("woff2");font-weight:500}
+@font-face{font-family:"Plex";src:url("/web/fonts/IBMPlexSansArabic-SemiBold.woff2") format("woff2");font-weight:600}
+@font-face{font-family:"Plex Mono";src:url("/web/fonts/IBMPlexMono-Regular.woff2") format("woff2");font-weight:400}
+@font-face{font-family:"Plex Mono";src:url("/web/fonts/IBMPlexMono-Medium.woff2") format("woff2");font-weight:500}
+@font-palette-values --light{font-family:"Poetry Kitab";base-palette:0}
+@font-palette-values --dark{font-family:"Poetry Kitab";base-palette:1}

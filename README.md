@@ -3,8 +3,8 @@
 **Live Arabic prosody (`علم العروض`), 16-meter identification, and broken-verse (`مكسور`) detection inside an OpenType font file — zero JavaScript, zero server, zero text mutation.**
 
 - **Live playground & downloads:** [poetry-kitab.ieasybooks.com](https://poetry-kitab.ieasybooks.com/)
-- **Desktop font:** [PoetryKitab.ttf](https://poetry-kitab.ieasybooks.com/PoetryKitab.ttf) (`358 KB`)
-- **Web font:** [PoetryKitab.woff2](https://poetry-kitab.ieasybooks.com/PoetryKitab.woff2) (`130 KB` — only `+28 KB` over base `Kitab-Regular`)
+- **Desktop font:** [PoetryKitab.ttf](https://poetry-kitab.ieasybooks.com/PoetryKitab.ttf) (`361 KB`)
+- **Web font:** [PoetryKitab.woff2](https://poetry-kitab.ieasybooks.com/PoetryKitab.woff2) (`131 KB` — only `+32 KB` over base `Kitab-Regular`)
 
 Type diacritized classical Arabic poetry anywhere you can load a font (`<textarea>`, web pages, or desktop editors). Inside `OpenType GSUB + GDEF + COLR`, **Poetry Kitab** transcribes each hemistich into Al-Khalil binary beats (`1`/`0`), runs a **342-state Hopcroft-minimized multi-meter DFA** covering all **16 classical Arabic meters (`البحور الستة عشر`)**, compares `صدر` and `عجز` on the same line (including `تام` vs. `مجزوء` compatibility), and renders an emerald meter badge on sound verses or a width-matched crimson wavy underline + `مكسور` badge on broken hemistichs.
 
@@ -20,7 +20,7 @@ Evaluated end-to-end by shaping unseen classical verses directly through `uharfb
 | **Broken-Verse (`مكسور`) Detection Recall** | **94.68%** (**F1: 91.45%**, Balanced Acc: **91.18%**) |
 | **Drop-Word / Insert-Word Broken Detection** | **99.1%** (94.0% exact broken side) / **100.0%** |
 | **Shaping Speed** | **0.24 ms / line** (~3,500–4,100 lines/sec on CPU) |
-| **Font Stats** | `130 KB` WOFF2 · `358 KB` TTF · `2,404` glyphs · `577` GSUB lookups · `342` DFA states · `0` leaks |
+| **Font Stats** | `131 KB` WOFF2 · `361 KB` TTF · `2,410` glyphs · `582` GSUB lookups · `342` DFA states · `0` leaks |
 
 ## Usage in CSS
 
@@ -58,7 +58,7 @@ Evaluated end-to-end by shaping unseen classical verses directly through `uharfb
 2. **Pass 2 (`الكتابة العروضية`):** Compiles sun/moon `الـ` assimilation, hamzat wasl, `التقاء الساكنين`, Al-Diwan `اً`/`ىً`, silent plural `وا`, special classical spellings (`الله`/`لله`/`هذا`/`ذلك`/`لكن`/`إله`/`الذي`/`أنا`/`وَهُوَ`), `إشباع هاء الضمير وميم الجمع والقافية`, and pausal `هاء الوصل` into a hidden `GDEF` mark stream (`b0`/`b1`).
 3. **Pass 3 (342-State Hopcroft Multi-Meter DFA):** Runs in a single `O(N)` pass via `LookupFlag = 0x0016` (`IGNORE_BASE_GLYPHS | IGNORE_LIGATURES | USE_MARK_FILTERING_SET`), outputting one of 40 exact sub-meter accept subsets.
 4. **Pass 4–5 (Cross-Hemistich Compatibility & Backward Propagation):** Intersects `sadr` and `ajuz` sub-meter sets across separators; if broken or mismatched (`تام` vs `مجزوء`), a single `ReverseChainSingleSubst` (Type 8) pass propagates `ERR_FLAG` back to the start of the broken hemistich.
-5. **Post-`rlig` `calt` + `COLR`/`CPAL`:** Selects width-matched wavy underline glyphs (`8` width buckets) per shaped Arabic base/ligature/space and renders centered `IBM Plex Sans Arabic` meter badges.
+5. **Post-`rlig` `calt` + `COLR`/`CPAL`:** Selects width-matched wavy underline glyphs (`11` width buckets) per shaped Arabic base/ligature/space and renders centered `IBM Plex Sans Arabic` meter badges.
 
 ## Rebuild & Evaluate
 

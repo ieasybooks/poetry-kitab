@@ -30,7 +30,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: REQUIRE_VIDEO=1 bun run build
       - run: bun run deploy:check
 
   deploy:
@@ -59,7 +59,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: REQUIRE_VIDEO=1 bun run build
       - uses: ieasybooks/vault@1bce5652d3d2461b0c6d590c3358d8c877fe61c8 # v1.1.0
         with:
           secrets: POETRY_KITAB_WEB_DEPLOY_TOKEN=CLOUDFLARE_API_TOKEN
@@ -69,9 +69,11 @@ jobs:
           for _ in {1..12}; do
             if curl -fsS --max-time 10 https://poetry-kitab.ieasybooks.com/ | grep -F "PoetryKitab.woff2" >/dev/null; then
               curl -fsS --max-time 10 https://poetry-kitab.ieasybooks.com/PoetryKitab.woff2 | cmp - build/PoetryKitab.woff2
+              curl -fsSI --max-time 10 -H "Range: bytes=0-1023" https://poetry-kitab.ieasybooks.com/demo.mp4 | grep -iE "^HTTP/.* 206" >/dev/null
+              curl -fsSI --max-time 10 https://poetry-kitab.ieasybooks.com/demo-poster.png | grep -iE "^HTTP/.* 200" >/dev/null
               exit 0
             fi
             sleep 5
           done
-          echo "::error::poetry-kitab.ieasybooks.com does not serve the built font"
+          echo "::error::poetry-kitab.ieasybooks.com does not serve the built font and media"
           exit 1

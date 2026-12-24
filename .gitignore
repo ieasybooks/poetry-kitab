@@ -6,7 +6,10 @@ __pycache__/
 *.pyc
 data/
 dist/proto_test*
+scripts/proto_test.py
 dist/preview_*
+dist/site_*
+web/demo.mp4
 video/work/
 video/node_modules/
 .DS_Store
