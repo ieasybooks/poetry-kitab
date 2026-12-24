@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Poetry Kitab — خط عربي يكشف كسر الوزن ويسمّي البحر أثناء الكتابة</title>
+  <meta name="description" content="خط OpenType عربي بحجم 130 كيلوبايت يقطّع الأبيات عروضيًا ويسمّي البحور الستة عشر ويكشف الأبيات المكسورة بتسطير أحمر متموج أثناء الكتابة دون JavaScript، بدقة 99.68% لتسمية البحر و94.68% لكشف الكسر.">
+  <link rel="canonical" href="https://poetry-kitab.ieasybooks.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://poetry-kitab.ieasybooks.com/">
+  <meta property="og:title" content="Poetry Kitab — Live Arabic Meter & Broken-Verse Detection Inside a Font">
+  <meta property="og:description" content="130 KB OpenType font with a 342-state Hopcroft DFA for all 16 classical Arabic meters. 99.68% meter accuracy, 94.68% broken-verse detection, 0 KB JavaScript.">
+  <meta property="og:image" content="https://poetry-kitab.ieasybooks.com/demo-poster.png">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Poetry Kitab — Live Arabic Meter & Broken-Verse Detection Inside a Font">
+  <meta name="twitter:description" content="130 KB OpenType font with a 342-state DFA for all 16 classical meters. 99.68% meter accuracy, 94.68% broken-verse detection. Zero JS.">
+  <meta name="twitter:image" content="https://poetry-kitab.ieasybooks.com/demo-poster.png">
+  <link rel="preload" href="./PoetryKitab.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/Kitab-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/IBMPlexSansArabic-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/IBMPlexSansArabic-Medium.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+  <!-- Navigation -->
+  <nav class="topbar" aria-label="التنقل الرئيسي">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark" aria-hidden="true">ش</span>
+        <bdi dir="ltr">Poetry Kitab</bdi>
+      </a>
+      <div class="nav-links">
+        <a href="#break-demos">كشف الكسر</a>
+        <a href="#playground">التجربة والبحور</a>
+        <a href="#copypaste">إثبات النسخ</a>
+        <a href="#benchmarks">الدقة والبنية</a>
+        <a href="#install">التضمين</a>
+      </div>
+      <a class="nav-cta" href="./PoetryKitab.ttf" download="PoetryKitab.ttf">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>تحميل الخط</span>
+      </a>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-grid">
+        <div>
+          <div class="folio-meta">
+            <bdi dir="ltr">130 KB WOFF2</bdi>
+            <span class="sep">/</span>
+            <bdi dir="ltr">342 DFA states</bdi>
+            <span class="sep">/</span>
+            <bdi dir="ltr">16 meters</bdi>
+            <span class="sep">/</span>
+            <bdi dir="ltr">0 JS</bdi>
+          </div>
+          <h1>كشف كسر الوزن والبحر<br><span class="accent-word">داخل ملف الخط وحده</span></h1>
+          <p class="hero-sub">
+            اكتب بيتًا شعريًا مشكولًا في أي حقل نصي؛ فيقطّعه الخط عروضيًا عبر آلة حالات مدمجة في جداول <bdi dir="ltr">OpenType GSUB + COLR</bdi> فوق خط <bdi dir="ltr">Kitab</bdi>، يسمّي بحره من البحور الستة عشر، ويسطّر الشطر المكسور بالأحمر لحظيًا دون <bdi dir="ltr">JavaScript</bdi>.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="./PoetryKitab.ttf" download="PoetryKitab.ttf">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              <span>تحميل <bdi dir="ltr">TTF</bdi></span>
+            </a>
+            <a class="btn btn-secondary" href="./PoetryKitab.woff2" download="PoetryKitab.woff2">
+              <span>تحميل <bdi dir="ltr">WOFF2</bdi></span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Hero Live Specimen -->
+        <div class="specimen" id="hero-specimen">
+          <div class="specimen-head">
+            <span>حقل نصي قابل للتعديل (افصل الشطرين بـ 3 مسافات)</span>
+            <span class="specimen-meta-mono" id="hero-dom-badge" dir="ltr">plain text only</span>
+          </div>
+          <textarea id="hero-proof" class="pal-light" spellcheck="false" autocomplete="off" aria-label="معاينة التقطيع العروضي الفوري">قِفَا نَبْكِ مِنْ ذِكْرَى حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ
+قِفَا نَبْكِ مِنْ حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ
+الْخَيْلُ وَاللَّيْلُ وَالْبَيْدَاءُ تَعْرِفُنِي   وَالسَّيْفُ وَالرُّمْحُ وَالْقِرْطَاسُ وَالْقَلَمُ</textarea>
+          <div class="specimen-foot">
+            <div class="ff-switch">
+              <span class="ff-label">font-family:</span>
+              <div class="seg" role="radiogroup" aria-label="تبديل الخط">
+                <button type="button" data-hero-font="plain">Kitab</button>
+                <button type="button" class="active" data-hero-font="poetry">Poetry Kitab</button>
+              </div>
+            </div>
+            <div class="pal-dots" role="group" aria-label="لون اللوحة">
+              <button type="button" class="pal-dot sw-light active" data-hero-pal="pal-light" title="ورقي فاتح"></button>
+              <button type="button" class="pal-dot sw-dark" data-hero-pal="pal-dark" title="ليلي داكن"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 01. Live Break & Repair Demos -->
+    <section class="block" id="break-demos">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">01</span>
+          <h2>اكسر الوزن وأصلحه بضغطة واحدة</h2>
+          <p class="sec-desc">النص المعروض نص عربي عادي بخط <bdi dir="ltr">Poetry Kitab</bdi>. الأزرار تغيّر النص فقط، بينما يحكم الخط وحده على صحة الشطرين وتطابق البحر.</p>
+        </div>
+      </div>
+
+      <div class="flip-grid">
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">1. حذف كلمة من الصدر (امرؤ القيس)</span>
+            <span class="flip-rule" dir="ltr">sadr break</span>
+          </div>
+          <div class="flip-stage" id="flip-1">قِفَا نَبْكِ مِنْ حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ</div>
+          <div class="flip-chips" data-flip-target="flip-1">
+            <button type="button" class="chip active" data-val="قِفَا نَبْكِ مِنْ حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ">صدر مكسور (حذف «ذِكْرَى»)</button>
+            <button type="button" class="chip" data-val="قِفَا نَبْكِ مِنْ ذِكْرَى حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ">البيت السليم (الطويل)</button>
+          </div>
+          <p class="flip-note">الخط يحصر التسطير الأحمر ووسم «مكسور» في الصدر وحده بينما يبقى العجز سليمًا على الطويل.</p>
+        </article>
+
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">2. حذف كلمة من العجز (المتنبي)</span>
+            <span class="flip-rule" dir="ltr">ajuz break</span>
+          </div>
+          <div class="flip-stage" id="flip-2">عَلَى قَدْرِ أَهْلِ الْعَزْمِ تَأْتِي الْعَزَائِمُ   وَتَأْتِي عَلَى الْكِرَامِ الْمَكَارِمُ</div>
+          <div class="flip-chips" data-flip-target="flip-2">
+            <button type="button" class="chip active" data-val="عَلَى قَدْرِ أَهْلِ الْعَزْمِ تَأْتِي الْعَزَائِمُ   وَتَأْتِي عَلَى الْكِرَامِ الْمَكَارِمُ">عجز مكسور (حذف «قَدْرِ»)</button>
+            <button type="button" class="chip" data-val="عَلَى قَدْرِ أَهْلِ الْعَزْمِ تَأْتِي الْعَزَائِمُ   وَتَأْتِي عَلَى قَدْرِ الْكِرَامِ الْمَكَارِمُ">البيت السليم (الطويل)</button>
+          </div>
+          <p class="flip-note">الارتداد العكسي <bdi dir="ltr">ReverseChainSingleSubst</bdi> يقف عند فاصل الشطرين فلا يسرّب الخط الأحمر إلى الصدر السليم.</p>
+        </article>
+
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">3. إبدال كلمة زائدة المقاطع (المتنبي)</span>
+            <span class="flip-rule" dir="ltr">foot overflow</span>
+          </div>
+          <div class="flip-stage" id="flip-3">أَنَا الَّذِي نَظَرَ الأَعْمَى إِلَى قَصِيدَتِي   وَأَسْمَعَتْ كَلِمَاتِي مَنْ بِهِ صَمَمُ</div>
+          <div class="flip-chips" data-flip-target="flip-3">
+            <button type="button" class="chip active" data-val="أَنَا الَّذِي نَظَرَ الأَعْمَى إِلَى قَصِيدَتِي   وَأَسْمَعَتْ كَلِمَاتِي مَنْ بِهِ صَمَمُ">«قَصِيدَتِي» (مكسور)</button>
+            <button type="button" class="chip" data-val="أَنَا الَّذِي نَظَرَ الأَعْمَى إِلَى أَدَبِي   وَأَسْمَعَتْ كَلِمَاتِي مَنْ بِهِ صَمَمُ">«أَدَبِي» (البسيط)</button>
+          </div>
+          <p class="flip-note">إبدال «أَدَبِي» (<bdi dir="ltr">1110</bdi>) بـ«قَصِيدَتِي» (<bdi dir="ltr">110110</bdi>) يخرج بالصدر عن عروض البسيط فينكسر فورًا.</p>
+        </article>
+
+        <article class="flip-card">
+          <div class="flip-top">
+            <span class="flip-title">4. اختلال التام والمجزوء (عنترة)</span>
+            <span class="flip-rule" dir="ltr">2-hemi compat</span>
+          </div>
+          <div class="flip-stage" id="flip-4">وَإِذَا صَحَوْتُ فَمَا أُقَصِّرُ عَنْ نَدًى   وَكَمَا عَلِمْتِ شَمَائِلِي</div>
+          <div class="flip-chips" data-flip-target="flip-4">
+            <button type="button" class="chip active" data-val="وَإِذَا صَحَوْتُ فَمَا أُقَصِّرُ عَنْ نَدًى   وَكَمَا عَلِمْتِ شَمَائِلِي">عجز مجزوء مقابل صدر تام</button>
+            <button type="button" class="chip" data-val="وَإِذَا صَحَوْتُ فَمَا أُقَصِّرُ عَنْ نَدًى   وَكَمَا عَلِمْتِ شَمَائِلِي وَتَكَرُّمِي">البيت السليم (الكامل)</button>
+          </div>
+          <p class="flip-note">شطر «وَكَمَا عَلِمْتِ شَمَائِلِي» وحده يصحّ على مجزوء الكامل، لكن جدول مقارنة الشطرين يكتشف اختلاله عن الصدر التام فيوسمه مكسورًا.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- 02. Interactive Playground & 16 Classical Meters -->
+    <section class="block" id="playground" data-sz="28">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">02</span>
+          <h2>مساحة التجربة والبحور الستة عشر</h2>
+          <p class="sec-desc">جرّب كتابة أبياتك أو بدّل بين أوضاع الخط المفتوحة (<bdi dir="ltr">ss01</bdi> / <bdi dir="ltr">ss02</bdi> / <bdi dir="ltr">ss03</bdi>) واللوحة الليلية، أو اضغط على أي بحر من البحور الستة عشر لإدراجه مباشرة.</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="toolbar">
+          <div class="tgroup" role="group" aria-label="المشهد">
+            <span class="tlabel">المشهد</span>
+            <button type="button" class="ctrl-btn active" data-scene="editor">محرر شعر</button>
+            <button type="button" class="ctrl-btn" data-scene="compare">مقارنة</button>
+            <button type="button" class="ctrl-btn" data-scene="diwan">صفحة ديوان</button>
+          </div>
+
+          <div class="tgroup" role="group" aria-label="وضع الخط">
+            <span class="tlabel">الوضع</span>
+            <button type="button" class="ctrl-btn active" data-mode="mode-full">البحر + الكسر</button>
+            <button type="button" class="ctrl-btn" data-mode="mode-writer">وضع الكاتب (<bdi dir="ltr">ss02</bdi>)</button>
+            <button type="button" class="ctrl-btn" data-mode="mode-wave">التسطير فقط (<bdi dir="ltr">ss01</bdi>)</button>
+            <button type="button" class="ctrl-btn" data-mode="mode-raw">خط كتاب (<bdi dir="ltr">ss03</bdi>)</button>
+          </div>
+
+          <div class="tgroup" role="group" aria-label="اللوحة اللونية">
+            <span class="tlabel">اللوحة</span>
+            <button type="button" class="ctrl-btn active" data-pal="pal-light"><span class="swatch sw-light"></span>ورقي</button>
+            <button type="button" class="ctrl-btn" data-pal="pal-dark"><span class="swatch sw-dark"></span>ليلي</button>
+          </div>
+
+          <div class="tgroup">
+            <label class="tlabel" for="pg-size">الحجم</label>
+            <input id="pg-size" type="range" min="22" max="38" step="4" value="28">
+          </div>
+        </div>
+
+        <div id="scene-editor">
+          <textarea id="pg-textarea" class="pg-textarea pk-font sz-main scene-wrap" spellcheck="false" autocomplete="off">قِفَا نَبْكِ مِنْ ذِكْرَى حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ
+قِفَا نَبْكِ مِنْ حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ
+وَلَقَدْ ذَكَرْتُكِ وَالرِّمَاحُ نَوَاهِلُ   مِنِّي وَبِيضُ الْهِنْدِ تَقْطُرُ مِنْ دَمِي
+أَلا هُبِّي بِصَحْنِكِ فَاصْبَحِينَا   وَلا تُبْقِي خُمُورَ الأَنْدَرِينَا
+يَا لَيْلُ الصَّبُّ مَتَى غَدُهُ   أَقِيَامُ السَّاعَةِ مَوْعِدُهُ</textarea>
+        </div>
+
+        <div id="scene-compare" class="compare-grid hidden">
+          <div class="compare-pane scene-wrap">
+            <div class="compare-pane-head">
+              <span>تقطيع وكشف كسر حي</span>
+              <span class="specimen-meta-mono">Poetry Kitab</span>
+            </div>
+            <textarea id="cmp-auto" class="pk-font sz-main" spellcheck="false" aria-label="نص بخط Poetry Kitab"></textarea>
+          </div>
+          <div class="compare-pane">
+            <div class="compare-pane-head">
+              <span>الخط الأصلي</span>
+              <span class="specimen-meta-mono">Kitab</span>
+            </div>
+            <textarea id="cmp-plain" class="plain-kitab sz-main" spellcheck="false" aria-label="نص بخط كتاب الأصلي"></textarea>
+          </div>
+        </div>
+
+        <div id="scene-diwan" class="hidden">
+          <div class="scene-diwan scene-wrap">
+            <div class="diwan-meta">معاينة صفحة ديوان — جميع الشارات والتسطيرات مرسومة من ملف الخط وحده</div>
+            <div id="diwan-body" class="diwan-body pk-font sz-main"></div>
+          </div>
+        </div>
+
+        <div class="meters-block">
+          <div class="meters-head">
+            <span class="tlabel">البحور الستة عشر (اضغط لإدراج الشاهد في المحرر)</span>
+            <button type="button" class="sample-chip" id="btn-reset-pg">استعادة الأبيات الافتراضية</button>
+          </div>
+          <div class="meters-grid" id="meters-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03. Copy & Paste Proof -->
+    <section class="block" id="copypaste">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">03</span>
+          <h2>انسخ البيت الموسوم والصقه لترى أنه نص خالص</h2>
+          <p class="sec-desc">شارات البحور والتسطير الأحمر المتموج تُرسم في طبقة العرض فقط، فلا تضيف أي رموز خفية أو نص دخيل إلى الحافظة.</p>
+        </div>
+      </div>
+
+      <div class="copypaste-grid">
+        <div class="cp-box">
+          <div class="step-head"><span class="step-num">1</span><span>انسخ هذا البيت</span></div>
+          <div class="cp-source" id="cp-source">قِفَا نَبْكِ مِنْ حَبِيبٍ وَمَنْزِلِ   بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ</div>
+          <div class="cp-foot">
+            <span>معروض بخط <bdi dir="ltr">Poetry Kitab</bdi></span>
+            <button type="button" class="ctrl-btn" id="cp-btn">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>نسخ</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="cp-box">
+          <div class="step-head"><span class="step-num">2</span><span>الصقه هنا عبر <kbd>⌘V</kbd> أو <kbd>Ctrl+V</kbd></span></div>
+          <textarea id="paste-target" placeholder="الصق البيت هنا لترى النص الخام بلا «مكسور» أو «الطويل»"></textarea>
+          <div class="cp-foot">
+            <span id="paste-report">بانتظار اللصق</span>
+            <span class="specimen-meta-mono" id="paste-badge" dir="ltr"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. Demo Video -->
+    <section class="block" id="video">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">04</span>
+          <h2>عرض مرئي للخط أثناء الكتابة</h2>
+          <p class="sec-desc">تسجيل فعلي من المتصفح بدقة <bdi dir="ltr">1080p / 60fps</bdi> يعرض كشف البحور، كسر البيت وإصلاحه حيًا، اختلال التام والمجزوء، وأوضاع <bdi dir="ltr">OpenType</bdi> واللوحة الليلية.</p>
+        </div>
+        <a class="btn btn-secondary" href="./demo.mp4" download="PoetryKitab-demo.mp4">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span>تحميل الفيديو (<bdi dir="ltr">MP4</bdi>)</span>
+        </a>
+      </div>
+      <div class="video-frame">
+        <video id="demo-video" controls playsinline preload="metadata" poster="./demo-poster.png">
+          <source src="./demo.mp4" type="video/mp4">
+        </video>
+      </div>
+    </section>
+
+    <!-- 05. Benchmarks & OpenType Pipeline -->
+    <section class="block" id="benchmarks">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">05</span>
+          <h2>الدقة الفعلية عبر <bdi dir="ltr">HarfBuzz</bdi> وبنية الجداول</h2>
+          <p class="sec-desc">قِيست الأرقام بتمرير <bdi dir="ltr">6,659</bdi> بيتًا (<bdi dir="ltr">13,318</bdi> شطرًا) من <bdi dir="ltr">170</bdi> قصيدة محجوبة تمامًا عن التطوير، مع <bdi dir="ltr">1,316</bdi> بيتًا مكسورًا بست طرق مختلفة عبر <bdi dir="ltr">uharfbuzz</bdi> مباشرة.</p>
+        </div>
+      </div>
+
+      <div class="bench-layout">
+        <div class="figures-rail">
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">دقة تسمية البحر</span>
+              <span class="fig-sub">في الأبيات المقبولة سليمة (<bdi dir="ltr">88.29%</bdi> قبول)</span>
+            </div>
+            <span class="fig-val lead" dir="ltr">99.68%</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">كشف الأبيات المكسورة</span>
+              <span class="fig-sub"><bdi dir="ltr">F1: 91.45% · 99.1%</bdi> لحذف كلمة</span>
+            </div>
+            <span class="fig-val" dir="ltr">94.68%</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">قبول الشطر السليم</span>
+              <span class="fig-sub"><bdi dir="ltr">97.3%</bdi> الطويل · <bdi dir="ltr">96.7%</bdi> البسيط</span>
+            </div>
+            <span class="fig-val" dir="ltr">93.62%</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">حجم ملف الويب</span>
+              <span class="fig-sub"><bdi dir="ltr">TTF: 358 KB · +28 KB</bdi> فوق كتاب</span>
+            </div>
+            <span class="fig-val" dir="ltr">130 KB</span>
+          </div>
+          <div class="fig-row">
+            <div>
+              <span class="fig-label">زمن التقطيع للبيت</span>
+              <span class="fig-sub"><bdi dir="ltr">~3,500–4,100 lines/s</bdi></span>
+            </div>
+            <span class="fig-val" dir="ltr">0.24 ms</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>نوع الكسر في الاختبار المحجوب (<bdi dir="ltr">1,316</bdi> بيتًا)</th>
+                <th>نسبة كشف الكسر (البيت كاملًا)</th>
+                <th>تحديد الشطر المكسور بدقة</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>زيادة كلمة في أحد الشطرين</td>
+                <td class="num-cell lead" dir="ltr">100.0%</td>
+                <td class="num-cell" dir="ltr">91.0%</td>
+              </tr>
+              <tr>
+                <td>حذف كلمة من أحد الشطرين</td>
+                <td class="num-cell lead" dir="ltr">99.1%</td>
+                <td class="num-cell lead" dir="ltr">94.0%</td>
+              </tr>
+              <tr>
+                <td>زيادة مقطع أو حرف جرّ/عطف</td>
+                <td class="num-cell lead" dir="ltr">99.1%</td>
+                <td class="num-cell" dir="ltr">88.6%</td>
+              </tr>
+              <tr>
+                <td>حذف مقطع عروضي داخل كلمة</td>
+                <td class="num-cell" dir="ltr">95.0%</td>
+                <td class="num-cell" dir="ltr">81.7%</td>
+              </tr>
+              <tr>
+                <td>استبدال كلمة بأخرى مختلفة الوزن</td>
+                <td class="num-cell" dir="ltr">93.2%</td>
+                <td class="num-cell" dir="ltr">80.0%</td>
+              </tr>
+              <tr>
+                <td>قلب حركة إلى سكون داخل الشطر</td>
+                <td class="num-cell" dir="ltr">81.7%</td>
+                <td class="num-cell" dir="ltr">74.4%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="pipeline">
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 0–1</div>
+          <h3>وسم الحركات والحدود</h3>
+          <p>وسم كل حرف بحركته دون مساس برسمه، وتمييز مسافة الكلمات عن فواصل الشطرين (3 مسافات أو <bdi dir="ltr">* / |</bdi>).</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 2</div>
+          <h3>الكتابة العروضية</h3>
+          <p>تحويل اللام الشمسية وهمزة الوصل والتقاء الساكنين والمدود والشدة والتنوين والإشباع إلى سيل خفي من <bdi dir="ltr">1/0</bdi>.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 3</div>
+          <h3>آلة الخليل (<bdi dir="ltr">342</bdi> حالة)</h3>
+          <p>آلة <bdi dir="ltr">Hopcroft DFA</bdi> تمر بمرور خطّي واحد عبر <bdi dir="ltr">GDEF MarkGlyphSetsDef</bdi> لحسم البحور الستة عشر والتام والمجزوء.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">Pass 4–5</div>
+          <h3>مقارنة الشطرين والارتداد</h3>
+          <p>تقاطع مجموعتي الصدر والعجز، ثم ارتداد <bdi dir="ltr">ReverseChainSingleSubst</bdi> من آخر الشطر المكسور إلى أوّله.</p>
+        </div>
+        <div class="pipe-step">
+          <div class="p-num" dir="ltr">calt + COLR</div>
+          <h3>التسطير والشارات</h3>
+          <p>اختيار تسطير متموج مضبوط العرض لكل حرف ومسافة، ورسم شارة البحر أو «مكسور» بألوان <bdi dir="ltr">COLR/CPAL</bdi>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06. Usage & Limitations -->
+    <section class="block" id="install">
+      <div class="sec-head">
+        <div>
+          <span class="sec-index">06</span>
+          <h2>التضمين في <bdi dir="ltr">CSS</bdi> وحدود التقنية</h2>
+          <p class="sec-desc">أسطر <bdi dir="ltr">CSS</bdi> قليلة تكفي لتفعيل كشف كسر الوزن والبحور على أي محرر أو صفحة شعرية، مع بيان واضح لحدود الخط.</p>
+        </div>
+      </div>
+
+      <div class="install-grid">
+        <div class="code-card">
+          <div class="code-head">
+            <span>poetry-kitab.css</span>
+            <button type="button" id="copy-css">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>نسخ</span>
+            </button>
+          </div>
+          <pre id="css-snippet">@font-face {
+  font-family: "Poetry Kitab";
+  src: url("https://poetry-kitab.ieasybooks.com/PoetryKitab.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-palette-values --poetry-light {
+  font-family: "Poetry Kitab";
+  base-palette: 0; /* 0: Light paper, 1: Dark mode */
+}
+
+.poetry-editor {
+  font-family: "Poetry Kitab", serif;
+  font-palette: --poetry-light;
+  white-space: pre;
+  overflow-x: auto;
+  /* Optional modes: */
+  /* font-feature-settings: "ss02" 1;  Writer mode: alert only when broken */
+  /* font-feature-settings: "ss01" 1;  Red wavy underline only (no badges) */
+}</pre>
+        </div>
+
+        <div class="lim-list">
+          <div class="lim-item">
+            <strong>يعتمد على التشكيل العروضي</strong>
+            <p>يعمل الخط بدقة عالية على الشعر المشكول (تشكيل كامل أو أسلوب الديوان دون سكون) ويغتفر عدم تشكيل <bdi dir="ltr">55+</bdi> أداة شائعة؛ أما الشعر المجرّد تمامًا من الحركات فيحتاج تشكيل الكلمات الملبِسة كالشدة والتنوين.</p>
+          </div>
+          <div class="lim-item">
+            <strong>منع التفاف الشطر داخل السطر</strong>
+            <p>محركات الخطوط تشكّل كل سطر مرئي على حدة؛ لذا يُستحسن منع التفاف البيت وسط الشطر عبر <code>white-space: pre</code> أو وضع شطر واحد في كل سطر على الشاشات الضيقة.</p>
+          </div>
+          <div class="lim-item">
+            <strong>طبقة عرض غير معدِّلة للنص</strong>
+            <p>الشارات والتسطير الأحمر للعرض فقط؛ عند نسخ النص أو حفظه يبقى نصًا عربيًا صافيًا دون أي رموز دخيلة.</p>
+          </div>
+          <div class="lim-item">
+            <strong>دعم محركات التشكيل</strong>
+            <p>مختبر بالكامل على <bdi dir="ltr">HarfBuzz</bdi> في <bdi dir="ltr">Chrome</bdi> و<bdi dir="ltr">Firefox</bdi> و<bdi dir="ltr">Edge</bdi> و<bdi dir="ltr">LibreOffice</bdi>؛ وقد تختلف بعض تطبيقات <bdi dir="ltr">macOS</bdi> المعتمدة على <bdi dir="ltr">CoreText</bdi> مع سلاسل <bdi dir="ltr">GSUB</bdi> الطويلة.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>مشروع من <a href="https://ieasybooks.com">مبادرة الكتب الميسرة</a> · مبني على خط <bdi dir="ltr">Kitab</bdi> (<bdi dir="ltr">SIL OFL</bdi>) · شقيق <a href="https://tashkeel-kitab.ieasybooks.com/">Tashkeel Kitab</a></div>
+      <div class="footer-links">
+        <a href="https://github.com/ieasybooks/poetry-kitab">GitHub</a>
+        <a href="./PoetryKitab.ttf" download>PoetryKitab.ttf</a>
+        <a href="./PoetryKitab.woff2" download>PoetryKitab.woff2</a>
+        <a href="./benchmark.json">benchmark.json</a>
+      </div>
+    </footer>
+  </main>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

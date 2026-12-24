@@ -1,0 +1,81 @@
+{
+  "shawared_heldout": {
+    "all_hemis": {
+      "n": 13318,
+      "sound_ok": 12468,
+      "exact_meter": 12173
+    },
+    "all_abyat": {
+      "n": 6659,
+      "sound_ok": 5879,
+      "exact_meter": 5860,
+      "meter_given_ok": 0.9967681578499745
+    },
+    "strat_bayt": {
+      "n_sound": 1322,
+      "sound_ok": 1159,
+      "n_broken": 1316,
+      "broken_caught": 1246,
+      "precision": 0.8843151171043293,
+      "recall": 0.9468085106382979,
+      "f1": 0.9144954128440367,
+      "balanced": 0.9117552386776966,
+      "per_mode": {
+        "drop_word": {
+          "n": 218,
+          "caught": 216,
+          "exact_side": 205
+        },
+        "insert_word": {
+          "n": 221,
+          "caught": 221,
+          "exact_side": 201
+        },
+        "drop_syllable": {
+          "n": 218,
+          "caught": 207,
+          "exact_side": 178
+        },
+        "add_syllable": {
+          "n": 220,
+          "caught": 218,
+          "exact_side": 195
+        },
+        "swap_word_len": {
+          "n": 220,
+          "caught": 205,
+          "exact_side": 176
+        },
+        "flip_sukun_vowel": {
+          "n": 219,
+          "caught": 179,
+          "exact_side": 163
+        }
+      }
+    },
+    "speed_lines_per_sec": 2938.1111146254375,
+    "leaks": 0
+  },
+  "arud_mizan_external": {
+    "gold": {
+      "meter_ok": 45,
+      "meter_tot": 124,
+      "sound_ok": 24,
+      "sound_tot": 125,
+      "broken_ok": 62,
+      "broken_tot": 62,
+      "side_ok": 17,
+      "balanced": 0.596
+    },
+    "raw": {
+      "meter_ok": 45,
+      "meter_tot": 129,
+      "sound_ok": 24,
+      "sound_tot": 129,
+      "broken_ok": 64,
+      "broken_tot": 64,
+      "side_ok": 17,
+      "balanced": 0.5930232558139534
+    }
+  }
+}

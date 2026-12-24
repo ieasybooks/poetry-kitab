@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "poetry-kitab-web",
+  "account_id": "aaed7434338705aa46de5e4e3575e02b",
+  "compatibility_date": "2026-11-04",
+  "workers_dev": false,
+  "preview_urls": false,
+  // ieasybooks/infrastructure manages the poetry-kitab.ieasybooks.com custom domain.
+  "assets": { "directory": "./build" }
+}

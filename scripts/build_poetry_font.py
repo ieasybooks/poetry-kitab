@@ -1,0 +1,1838 @@
+#!/usr/bin/env python3
+"""Compile PoetryKitab: a pure-OpenType Arabic prosody & broken-meter detection font.
+
+Compiles the complete Al-Khalil 16-meter finite-state engine (arud_engine.py) 1:1 into
+Kitab-Regular's OpenType GSUB + GDEF + COLR/CPAL tables — zero JavaScript required.
+
+Outputs:
+  - dist/PoetryKitab.ttf
+  - dist/PoetryKitab.woff2
+  - dist/build_stats.json
+
+OpenType user controls:
+  - Default: Live meter badges (all 16 classical meters) + red wavy underline & 'مكسور' on broken verses
+  - ss01:    Underline only (hides all badges, keeps red wavy underline on broken hemistichs)
+  - ss02:    Writer alert mode (silent on sound verses, shows red wavy underline + 'مكسور' only when broken)
+  - ss03:    Raw Kitab (disables all prosody marks & badges)
+  - CPAL:    Palette 0 = Light warm paper, Palette 1 = Dark mode
+"""
+from __future__ import annotations
+
+import io
+import json
+import math
+import sys
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+
+import uharfbuzz as hb
+from fontTools.colorLib.builder import buildCOLR, buildCPAL
+from fontTools.otlLib.builder import buildCoverage, buildLookup
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.recordingPen import DecomposingRecordingPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import otTables as ot
+from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+ROOT = Path("/home/alifadel/repositories/poetry-kitab")
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, "/home/alifadel/repositories/tashkeel-kitab/scripts")
+
+from arud_engine import (
+    ARABIC_LETTERS,
+    HIDDEN_ALIF_EXACT,
+    METER_EN_TO_AR,
+    SINGLE_LAM_REL,
+    SINGLE_PREFIXES,
+    SUN_LETTERS,
+    base_meter,
+    build_exact_dfa,
+    build_submeter_languages,
+)
+from build_font import (
+    build_chunked_chain_subtables,
+    make_chain_fmt2_subtable,
+    make_mult_lookup,
+    make_single_lookup,
+    shift_gsub_lookups,
+)
+
+
+def wrap_extension_lookup(subtables, flags: int = 0, markFilterSet: int | None = None):
+    exts = []
+    for st in subtables:
+        ext = ot.ExtensionSubst()
+        ext.Format = 1
+        ext.ExtSubTable = st
+        exts.append(ext)
+    return buildLookup(exts, flags=flags, markFilterSet=markFilterSet)
+
+KITAB_SRC = Path("/home/alifadel/repositories/tashkeel-kitab/base/Kitab-Regular.woff2")
+UI_FONT_SRC = Path("/home/alifadel/repositories/tashkeel-kitab/web/fonts/IBMPlexSansArabic-SemiBold.woff2")
+
+assert len(ARABIC_LETTERS) == 36 and len(set(ARABIC_LETTERS)) == 36
+LETTER_TO_IDX = {ch: i for i, ch in enumerate(ARABIC_LETTERS)}
+
+METERS_LIST = list(METER_EN_TO_AR.keys())  # 16 canonical classical meters
+METER_TO_IDX = {m: i for i, m in enumerate(METERS_LIST)}
+
+IGNORE_MARKS = 0x0008
+FLAG_PROSODY = 0x0002 | 0x0004 | 0x0010  # IGNORE_BASE_GLYPHS | IGNORE_LIGATURES | USE_MARK_FILTERING_SET
+FLAG_MFS_ONLY = 0x0010                   # USE_MARK_FILTERING_SET (keeps bases visible!)
+
+# Diacritic tag categories per letter (10 tags x 36 letters = 360 temporary base glyphs)
+TAG_BARE = 0
+TAG_FATHA = 1
+TAG_DAMMA = 2
+TAG_KASRA = 3
+TAG_TAN_F = 4
+TAG_TAN_DK = 5
+TAG_SUKUN = 6
+TAG_SHADDA = 7
+TAG_SH_TAN = 8
+TAG_DAGGER = 9
+N_TAGS = 10
+
+TAG_NAMES = ["bare", "fat", "dam", "kas", "tanf", "tandk", "suk", "sh", "shtan", "dag"]
+
+WAVE_WIDTHS = [180, 320, 460, 620, 780, 960, 1160, 1380, 1620, 1880, 2240]
+
+
+# ---------------------------------------------------------------------------
+# Visual Glyph Builders (COLR v0 Waves & Centered Arabic Meter Badges)
+# ---------------------------------------------------------------------------
+def make_wave_glyph(width: int, y_mid: int = -740, amp: int = 50, thick: int = 58, period: int = 230) -> Glyph:
+    """Build a crisp sinusoidal red wavy underline spanning [0, width] cleanly below Kitab descenders."""
+    pen = TTGlyphPen(None)
+    n_steps = max(4, int(round(width / (period / 6))))
+    xs = [round(width * i / n_steps) for i in range(n_steps + 1)]
+    pts_top, pts_bot = [], []
+    for x in xs:
+        y = y_mid + round(amp * math.sin(2.0 * math.pi * x / period))
+        pts_top.append((x, y + thick // 2))
+        pts_bot.append((x, y - thick // 2))
+    pen.moveTo(pts_top[0])
+    for pt in pts_top[1:]:
+        pen.lineTo(pt)
+    for pt in reversed(pts_bot):
+        pen.lineTo(pt)
+    pen.closePath()
+    return pen.glyph()
+
+
+def make_rounded_rect_glyph(x0: int, y0: int, x1: int, y1: int, r: int = 160) -> Glyph:
+    r = min(r, (x1 - x0) // 2, (y1 - y0) // 2)
+    pen = TTGlyphPen(None)
+    pen.moveTo((x0 + r, y0))
+    pen.lineTo((x1 - r, y0))
+    pen.qCurveTo((x1, y0), (x1, y0 + r))
+    pen.lineTo((x1, y1 - r))
+    pen.qCurveTo((x1, y1), (x1 - r, y1))
+    pen.lineTo((x0 + r, y1))
+    pen.qCurveTo((x0, y1), (x0, y1 - r))
+    pen.lineTo((x0, y0 + r))
+    pen.qCurveTo((x0, y0), (x0 + r, y0))
+    pen.closePath()
+    return pen.glyph()
+
+
+def build_badge_layers(ui_font: TTFont, ui_hb_font: hb.Font, text: str, target_upm: int):
+    """Shape Arabic label text via uharfbuzz and build pixel-centered COLR v0 pill (bg, fg, advance)."""
+    buf = hb.Buffer()
+    buf.add_str(text)
+    buf.guess_segment_properties()
+    hb.shape(ui_hb_font, buf)
+    infos = buf.glyph_infos
+    pos = buf.glyph_positions
+    ui_upm = ui_font["head"].unitsPerEm
+    scale = (target_upm / ui_upm) * 0.39
+    gset = ui_font.getGlyphSet()
+    gorder = ui_font.getGlyphOrder()
+
+    cx, cy = 0.0, 0.0
+    recs = []
+    bpen = BoundsPen(gset)
+    for info, p in zip(infos, pos):
+        gname = gorder[info.codepoint]
+        rec = DecomposingRecordingPen(gset)
+        gset[gname].draw(rec)
+        if rec.value:
+            dx = (cx + p.x_offset) * scale
+            dy = (cy + p.y_offset) * scale
+            recs.append((rec, dx, dy))
+            rec.replay(TransformPen(bpen, (scale, 0, 0, scale, dx, dy)))
+        cx += p.x_advance
+        cy += p.y_advance
+
+    xmin, ymin, xmax, ymax = bpen.bounds
+    ink_w = xmax - xmin
+    ink_h = ymax - ymin
+
+    pad_x = int(target_upm * 0.16)
+    pill_h = int(target_upm * 0.56)
+    pill_w = max(int(round(ink_w)) + 2 * pad_x, int(target_upm * 0.95))
+    margin_l = int(target_upm * 0.08)
+    margin_r = int(target_upm * 0.28)  # comfortable separation from preceding Arabic hemistich (RTL)
+
+    px0 = margin_l
+    px1 = px0 + pill_w
+    pill_y0 = int(target_upm * 0.02)
+    pill_y1 = pill_y0 + pill_h
+    adv = px1 + margin_r
+
+    # Center text ink precisely inside [px0..px1] and [pill_y0..pill_y1]!
+    shift_x = (px0 + px1) / 2.0 - (xmin + xmax) / 2.0
+    shift_y = (pill_y0 + pill_y1) / 2.0 - (ymin + ymax) / 2.0
+
+    bg_glyph = make_rounded_rect_glyph(px0, pill_y0, px1, pill_y1, r=int(pill_h * 0.45))
+
+    fg_pen = TTGlyphPen(None)
+    for rec, dx, dy in recs:
+        rec.replay(TransformPen(fg_pen, (scale, 0, 0, scale, dx + shift_x, dy + shift_y)))
+    fg_glyph = fg_pen.glyph()
+    return bg_glyph, fg_glyph, adv
+
+
+def make_rev8_lookup(gmap: dict[str, int], mapping: dict[str, str], la_glyphs: list[str], flags: int = 0, mfs: int | None = None):
+    """Build ReverseChainSingleSubst (LookupType 8) wrapped cleanly."""
+    st = ot.ReverseChainSingleSubst()
+    st.Format = 1
+    pairs = sorted(mapping.items(), key=lambda kv: gmap[kv[0]])
+    st.Coverage = buildCoverage([p[0] for p in pairs], gmap)
+    st.BacktrackCoverage = []
+    st.LookAheadCoverage = [buildCoverage(la_glyphs, gmap)]
+    st.Substitute = [p[1] for p in pairs]
+    return buildLookup([st], flags=flags, markFilterSet=mfs)
+
+
+def compute_min_depths(dfa) -> list[int]:
+    """Shortest bit-string length reaching each DFA state from state 0."""
+    n = len(dfa.transitions)
+    dist = [999] * n
+    dist[0] = 0
+    q = deque([0])
+    while q:
+        s = q.popleft()
+        d = dist[s] + 1
+        for nxt in dfa.transitions[s]:
+            if d < dist[nxt]:
+                dist[nxt] = d
+                q.append(nxt)
+    return dist
+
+
+def compute_subset_avg_lens(submeter_langs: dict[str, set[str]], dfa) -> dict[int, float]:
+    """Average bit-length of valid patterns matching each accept subset ID (used for mismatch side selection)."""
+    str_to_subs: dict[str, set[str]] = defaultdict(set)
+    for sm, ss in submeter_langs.items():
+        for s in ss:
+            str_to_subs[s].add(sm)
+    lens_by_id = defaultdict(list)
+    for bits, subs in str_to_subs.items():
+        sid = dfa.subset_to_id[frozenset(subs)]
+        lens_by_id[sid].append(len(bits))
+    return {sid: sum(v) / len(v) for sid, v in lens_by_id.items()}
+
+
+def update_name_table(font: TTFont, family: str, full_name: str, ps_name: str, version_str: str):
+    nt = font["name"]
+    for rec in list(nt.names):
+        if rec.nameID in (1, 3, 4, 6, 16):
+            if rec.nameID in (1, 16):
+                val = family
+            elif rec.nameID == 4:
+                val = full_name
+            elif rec.nameID == 6:
+                val = ps_name
+            elif rec.nameID == 3:
+                val = f"{version_str};{ps_name}"
+            rec.string = val.encode(rec.getEncoding())
+        elif rec.nameID == 5:
+            rec.string = f"Version {version_str}".encode(rec.getEncoding())
+
+
+def compile_poetry_font():
+    t0 = time.time()
+    print("1. Building exact 16-meter Al-Khalil Hopcroft DFA...")
+    sub_langs = build_submeter_languages()
+    dfa = build_exact_dfa(sub_langs)
+    n_states = len(dfa.transitions)
+    n_subsets = len(dfa.subset_list)
+    min_depths = compute_min_depths(dfa)
+    avg_lens = compute_subset_avg_lens(sub_langs, dfa)
+    print(f"   DFA: {n_states} states, {n_subsets} accept subsets, dead={dfa.dead_state}")
+
+    print("2. Loading Kitab-Regular base font + IBM Plex Sans Arabic badge contours...")
+    font = TTFont(str(KITAB_SRC))
+    font.flavor = None
+    upm = font["head"].unitsPerEm
+    ui_font = TTFont(str(UI_FONT_SRC))
+    ui_font.flavor = None
+    b_ui = io.BytesIO()
+    ui_font.save(b_ui)
+    ui_hb_font = hb.Font(hb.Face(hb.Blob(b_ui.getvalue())))
+
+    glyf = font["glyf"]
+    hmtx = font["hmtx"]
+    gdef = font["GDEF"].table
+    cmap = font.getBestCmap()
+
+    # Ensure ALL existing non-mark/non-ligature glyphs have GDEF Class 1 (Base)
+    # so IGNORE_BASE_GLYPHS skips space, punctuation, digits, Latin cleanly!
+    cls_defs = gdef.GlyphClassDef.classDefs
+    for gn in font.getGlyphOrder():
+        if gn not in cls_defs or cls_defs[gn] == 0:
+            cls_defs[gn] = 1
+
+    # Capture original Kitab glyph list for width-bucket wave assignment later
+    orig_kitab_base_glyphs = [gn for gn in font.getGlyphOrder() if cls_defs.get(gn) in (1, 2)]
+
+    # Nominal Kitab glyphs for the 36 Arabic letters
+    A = [cmap[ord(ch)] for ch in ARABIC_LETTERS]
+    sp_g = cmap[ord(" ")]
+    # Delimiter glyphs that separate hemistichs on a single line (besides 2+ spaces!)
+    delim_chars = ["*", "/", "|", "\u2014", "\u2013", "\u2022", "\u2026", "\t", "\u060c", ".", ":", ";", "\u061b", "!", "?", "\u061f", "(", ")", "[", "]", "\u00ab", "\u00bb"]
+    delim_glyphs = sorted({cmap[ord(c)] for c in delim_chars if ord(c) in cmap})
+    tatweel_g = cmap.get(0x0640)
+    dagger_g = cmap.get(0x0670)
+
+    orig_glyph_order = list(font.getGlyphOrder())
+    new_glyph_names = []
+    def add_glyph(name: str, glyph: Glyph, adv: int = 0, lsb: int | None = None, gdef_class: int = 3):
+        new_glyph_names.append(name)
+        glyf.glyphs[name] = glyph
+        if lsb is None:
+            if glyph.numberOfContours != 0:
+                glyph.recalcBounds(glyf)
+                lsb = int(glyph.xMin)
+            else:
+                lsb = 0
+        hmtx[name] = (adv, lsb)
+        cls_defs[name] = gdef_class
+
+    # --- Add temporary Base glyphs (GDEF Class 1) ---
+    # T[tag][letter_idx]: 10 x 36 = 360 glyphs
+    T = [[""] * 36 for _ in range(N_TAGS)]
+    for ti in range(N_TAGS):
+        for li in range(36):
+            gn = f"pk_t_{TAG_NAMES[ti]}_{li}"
+            T[ti][li] = gn
+            add_glyph(gn, Glyph(), 0, 0, 1)
+
+    # DONE[li]: 36 glyphs (completed Arabic letter, restored to A[li] in Pass 6)
+    DONE = []
+    for li in range(36):
+        gn = f"pk_done_{li}"
+        DONE.append(gn)
+        add_glyph(gn, Glyph(), 0, 0, 1)
+
+    # Special temporary base glyphs
+    ALIF_WASL_START = "pk_alif_wasl_s"
+    ALIF_WASL_MID = "pk_alif_wasl_m"
+    MADD_A = "pk_madd_a"
+    MADD_Y_MAQ = "pk_madd_ymaq"
+    MADD_W = "pk_madd_w"
+    MADD_Y = "pk_madd_y"
+    SP_WORD = "pk_sp_word"
+    FORCE_10 = [f"pk_f10_{li}" for li in range(36)]
+    FORCE_SIL = [f"pk_fsil_{li}" for li in range(36)]
+    DONE_WASL_A = "pk_done_wasl_a"
+    DONE_PLURAL_A = "pk_done_pl_a"
+    DONE_TAN_ALIF = "pk_done_tana"
+    DONE_TAN_YMAQ = "pk_done_tany"
+    for gn in [ALIF_WASL_START, ALIF_WASL_MID, MADD_A, MADD_Y_MAQ, MADD_W, MADD_Y, SP_WORD, DONE_WASL_A, DONE_PLURAL_A, DONE_TAN_ALIF, DONE_TAN_YMAQ]:
+        add_glyph(gn, Glyph(), 0, 0, 1)
+    for li in range(36):
+        add_glyph(FORCE_10[li], Glyph(), 0, 0, 1)
+        add_glyph(FORCE_SIL[li], Glyph(), 0, 0, 1)
+
+    # --- Add invisible Prosody/DFA Mark glyphs (GDEF Class 3) ---
+    Q = [f"pk_q_{s}" for s in range(n_states)]
+    for gn in Q:
+        add_glyph(gn, Glyph(), 0, 0, 3)
+
+    B0, B1, B1_HA, NOOP = "pk_b0", "pk_b1", "pk_b1_ha", "pk_noop"
+    HE, HE_HA, SEP = "pk_he", "pk_he_ha", "pk_sep"
+    RES_BRK, RES_SHORT, RES_HIDE = "pk_res_brk", "pk_res_short", "pk_res_hide"
+    ERR_FLAG, BLANK = "pk_err", "pk_blank"
+    SUB = [""] + [f"pk_sub_{sid}" for sid in range(1, n_subsets + 1)]
+    RES_M = [f"pk_res_m_{mi}" for mi in range(len(METERS_LIST))]
+
+    for gn in [B0, B1, B1_HA, NOOP, HE, HE_HA, SEP, RES_BRK, RES_SHORT, RES_HIDE, ERR_FLAG, BLANK] + SUB[1:] + RES_M:
+        add_glyph(gn, Glyph(), 0, 0, 3)
+
+    # --- Add visual COLR v0 Waves & Badges ---
+    # Make wave slightly tighter beneath Kitab kasras (-640, crisp visible squiggle)
+    colr_map = {}
+    WAVE_G = {}
+    for w in WAVE_WIDTHS:
+        g_lyr = f"pk_wave_{w}_lyr"
+        g_mk = f"pk_wave_{w}"
+        wg = make_wave_glyph(w, y_mid=-640, amp=52, thick=60, period=220)
+        add_glyph(g_lyr, wg, 0, None, 3)
+        add_glyph(g_mk, wg, 0, None, 3)
+        colr_map[g_mk] = [(g_lyr, 0)]  # Palette index 0 = Crimson
+        WAVE_G[w] = g_mk
+
+    BADGE_M = {}
+    for m in METERS_LIST:
+        bg_g, fg_g, adv = build_badge_layers(ui_font, ui_hb_font, METER_EN_TO_AR[m], upm)
+        add_glyph(f"pk_badge_{m}_bg", bg_g, adv, None, 1)
+        add_glyph(f"pk_badge_{m}_fg", fg_g, adv, None, 1)
+        add_glyph(f"pk_badge_{m}", fg_g, adv, None, 1)
+        colr_map[f"pk_badge_{m}"] = [(f"pk_badge_{m}_bg", 2), (f"pk_badge_{m}_fg", 3)]
+        BADGE_M[m] = f"pk_badge_{m}"
+
+    bg_g, fg_g, adv = build_badge_layers(ui_font, ui_hb_font, "مكسور", upm)
+    add_glyph("pk_badge_broken_bg", bg_g, adv, None, 1)
+    add_glyph("pk_badge_broken_fg", fg_g, adv, None, 1)
+    add_glyph("pk_badge_broken", fg_g, adv, None, 1)
+    colr_map["pk_badge_broken"] = [("pk_badge_broken_bg", 1), ("pk_badge_broken_fg", 0)]
+
+    # Finalize glyph order BEFORE building coverages!
+    assert len(new_glyph_names) == len(set(new_glyph_names)), "Duplicate new glyph names!"
+    full_order = orig_glyph_order + new_glyph_names
+    font.setGlyphOrder(full_order)
+    glyf.glyphOrder = full_order
+    gmap = font.getReverseGlyphMap()
+
+    # Build COLR v0 + CPAL (Palette 0 = Light Paper, Palette 1 = Dark Mode)
+    palettes = [
+        [  # Palette 0: Light warm paper
+            (0.79, 0.16, 0.16, 1.0),  # 0: Crimson error wave & badge fg (#C92929)
+            (0.99, 0.90, 0.90, 1.0),  # 1: Soft rose error badge bg (#FCE6E6)
+            (0.89, 0.96, 0.93, 1.0),  # 2: Soft mint meter badge bg (#E3F5ED)
+            (0.08, 0.42, 0.33, 1.0),  # 3: Deep emerald meter badge fg (#146B54)
+        ],
+        [  # Palette 1: Dark mode
+            (1.00, 0.44, 0.44, 1.0),  # 0: Bright coral red (#FF7070)
+            (0.32, 0.13, 0.14, 1.0),  # 1: Deep crimson badge bg (#522124)
+            (0.11, 0.25, 0.21, 1.0),  # 2: Deep teal badge bg (#1C4036)
+            (0.40, 0.85, 0.69, 1.0),  # 3: Bright mint badge fg (#66D9B0)
+        ],
+    ]
+    font["CPAL"] = buildCPAL(palettes)
+    font["COLR"] = buildCOLR(colr_map)
+
+    # --- Build GDEF MarkGlyphSetsDef ---
+    # MFS 0 (PROSODY_SET): Q + bits + end markers + SEP + results (used by DFA & bit post-passes!)
+    mfs_prosody = Q + [B0, B1, B1_HA, HE, HE_HA, SEP, RES_BRK, RES_SHORT, RES_HIDE] + SUB[1:] + RES_M
+    # MFS 1 (RESULT_SET): ONLY results + SEP (used by two-hemistich compatibility pass!)
+    mfs_result = SUB[1:] + [RES_BRK, RES_SHORT, RES_HIDE, SEP] + RES_M
+    # MFS 2 (PROP_SET): Q + NOOP + ERR_FLAG + RES_BRK + blockers (SEP, RES_M, RES_HIDE, RES_SHORT, SUB)
+    mfs_prop = Q + [NOOP, ERR_FLAG, RES_BRK, SEP, RES_HIDE, RES_SHORT] + SUB[1:] + RES_M
+    # MFS 3 (ERR_SET): ONLY ERR_FLAG (used in post-rlig calt to dedup & pick width-matched waves!)
+    mfs_err = [ERR_FLAG]
+    # MFS 4 (PASS0_MARKS): user diacritics + tatweel (for Pass 0 tagging while ignoring unrelated marks)
+    user_mark_glyphs = [cmap[cp] for cp in (0x064B, 0x064C, 0x064D, 0x064E, 0x064F, 0x0650, 0x0651, 0x0652) if cp in cmap]
+    if dagger_g:
+        user_mark_glyphs.append(dagger_g)
+    # MFS 5 (HE_SHIFT_SET): HE, HE_HA + user_mark_glyphs (used to shift HE/HE_HA AFTER trailing user marks)
+    mfs_he_shift = [HE, HE_HA] + user_mark_glyphs
+    # MFS 6 (HE_SILENT_SET): HE + NOOP (used to shift HE past trailing silent ا/ى like نَدًى, دَارًا, قَالُوا!)
+    mfs_he_silent = [HE, NOOP]
+
+    mgs = ot.MarkGlyphSetsDef()
+    mgs.MarkSetTableFormat = 1
+    mgs.Coverage = [
+        buildCoverage(mfs_prosody, gmap),      # 0: PROSODY_SET
+        buildCoverage(mfs_result, gmap),       # 1: RESULT_SET
+        buildCoverage(mfs_prop, gmap),         # 2: PROP_SET
+        buildCoverage(mfs_err, gmap),          # 3: ERR_SET
+        buildCoverage(user_mark_glyphs, gmap), # 4: USER_DIAC_SET
+        buildCoverage(mfs_he_shift, gmap),     # 5: HE_SHIFT_SET
+        buildCoverage(mfs_he_silent, gmap),    # 6: HE_SILENT_SET
+    ]
+    gdef.MarkGlyphSetsDef = mgs
+    if gdef.Version < 0x00010002:
+        gdef.Version = 0x00010002
+
+    # -----------------------------------------------------------------------
+    # Build GSUB Lookups (Prepended to ccmp before Kitab's L01!)
+    # -----------------------------------------------------------------------
+    print("3. Compiling OpenType GSUB prosody pipeline + 342-state DFA...")
+    lookups = []
+    ccmp_main = []
+
+    def add_helper(lk) -> int:
+        idx = len(lookups)
+        lookups.append(lk)
+        return idx
+
+    def add_ccmp(lk) -> int:
+        idx = len(lookups)
+        lookups.append(lk)
+        ccmp_main.append(idx)
+        return idx
+
+    # Helper: map ANY temporary base glyph of letter li -> DONE[li] + marks!
+    all_temp_to_li: dict[str, int] = {}
+    for ti in range(N_TAGS):
+        for li in range(36):
+            all_temp_to_li[T[ti][li]] = li
+    for li in range(36):
+        all_temp_to_li[FORCE_10[li]] = li
+        all_temp_to_li[FORCE_SIL[li]] = li
+    all_temp_to_li[ALIF_WASL_START] = LETTER_TO_IDX["ا"]
+    all_temp_to_li[ALIF_WASL_MID] = LETTER_TO_IDX["ا"]
+    all_temp_to_li[MADD_A] = LETTER_TO_IDX["ا"]
+    all_temp_to_li[MADD_Y_MAQ] = LETTER_TO_IDX["ى"]
+    all_temp_to_li[MADD_W] = LETTER_TO_IDX["و"]
+    all_temp_to_li[MADD_Y] = LETTER_TO_IDX["ي"]
+
+    # Common bit-emission helper lookups (applied to ANY non-DONE temporary base glyph!)
+    EMIT_PATTERNS = {
+        "": [NOOP],
+        "0": [B0],
+        "1": [B1],
+        "01": [B0, B1],
+        "10": [B1, B0],
+        "11": [B1, B1],
+        "010": [B0, B1, B0],
+        "011": [B0, B1, B1],
+        "101": [B1, B0, B1],
+        "100": [B1, B0, B0],
+        "110": [B1, B1, B0],
+        "0101": [B0, B1, B0, B1],
+        "0100": [B0, B1, B0, B0],
+        "b1_ha": [B1_HA],
+        "he_ha": [NOOP, HE_HA],
+    }
+    emit_lk = {}
+    for pat, mks in EMIT_PATTERNS.items():
+        emit_lk[pat] = add_helper(make_mult_lookup({g: [DONE[li]] + mks for g, li in all_temp_to_li.items()}))
+
+    # Specialized emit helpers for DONE_PLURAL_A / DONE_TAN_ALIF / DONE_TAN_YMAQ
+    lk_emit_pl_a = add_helper(make_mult_lookup({T[TAG_BARE][LETTER_TO_IDX["ا"]]: [DONE_PLURAL_A, NOOP]}))
+    lk_emit_tana_0 = add_helper(make_mult_lookup({T[TAG_TAN_F][LETTER_TO_IDX["ا"]]: [DONE_TAN_ALIF, B0]}))
+    lk_emit_tana_1 = add_helper(make_mult_lookup({T[TAG_TAN_F][LETTER_TO_IDX["ا"]]: [DONE_TAN_ALIF, B1]}))
+    lk_emit_tany_0 = add_helper(make_mult_lookup({T[TAG_TAN_F][LETTER_TO_IDX["ى"]]: [DONE_TAN_YMAQ, B0]}))
+    lk_emit_tany_1 = add_helper(make_mult_lookup({T[TAG_TAN_F][LETTER_TO_IDX["ى"]]: [DONE_TAN_YMAQ, B1]}))
+    lk_force_10 = add_helper(make_single_lookup({g: FORCE_10[li] for g, li in all_temp_to_li.items()}))
+    lk_force_sil = add_helper(make_single_lookup({g: FORCE_SIL[li] for g, li in all_temp_to_li.items()}))
+
+    # Sun-letter shadda stripping helper (used right after ل of الـ!)
+    sun_strip_map = {}
+    for ch in SUN_LETTERS:
+        li = LETTER_TO_IDX[ch]
+        sun_strip_map[T[TAG_SHADDA][li]] = T[TAG_FATHA][li]
+        sun_strip_map[T[TAG_SH_TAN][li]] = T[TAG_TAN_DK][li]
+    lk_strip_sun_sh = add_helper(make_single_lookup(sun_strip_map))
+
+    # Helper to tag each letter A[li] -> T[tag][li]
+    tag_lk = {}
+    for ti in range(N_TAGS):
+        tag_lk[ti] = add_helper(make_single_lookup({A[li]: T[ti][li] for li in range(36)}))
+    # Upgrade existing T[tag] -> DAGGER when dagger alif follows after a vowel/shadda
+    lk_to_dagger = add_helper(make_single_lookup({T[ti][li]: T[TAG_DAGGER][li] for ti in range(N_TAGS) for li in range(36)}))
+
+    # -----------------------------------------------------------------------
+    # PASS 0: Tag each nominal Arabic letter A[0..35] with its exact diacritic class!
+    #   Uses FLAG_MFS_ONLY (0x0010) + MFS=4 (USER_DIAC_SET) so it sees base letters + user marks!
+    # -----------------------------------------------------------------------
+    g_fatha = cmap[0x064E]
+    g_damma = cmap[0x064F]
+    g_kasra = cmap[0x0650]
+    g_tanf = cmap[0x064B]
+    g_tanc = cmap[0x064C]
+    g_tand = cmap[0x064D]
+    g_shadda = cmap[0x0651]
+    g_sukun = cmap[0x0652]
+
+    p0_inp = {g: 1 for g in A}
+    p0_la = {
+        g_fatha: 1,
+        g_damma: 2,
+        g_kasra: 3,
+        g_tanf: 4,
+        g_tanc: 5,
+        g_tand: 5,
+        g_sukun: 6,
+        g_shadda: 7,
+    }
+    if dagger_g:
+        p0_la[dagger_g] = 8
+
+    # Order longest lookahead first (2-mark sequences before 1-mark sequences!)
+    p0_rules = {
+        1: [
+            # Dagger alif directly or after vowel/shadda -> TAG_DAGGER
+            *(([([], [], [8], [(0, tag_lk[TAG_DAGGER])]),
+                ([], [], [1, 8], [(0, tag_lk[TAG_DAGGER])]),
+                ([], [], [7, 8], [(0, tag_lk[TAG_DAGGER])])]) if dagger_g else []),
+            # Shadda + tanween (both Unicode orders!) -> TAG_SH_TAN
+            ([], [], [7, 4], [(0, tag_lk[TAG_SH_TAN])]),
+            ([], [], [7, 5], [(0, tag_lk[TAG_SH_TAN])]),
+            ([], [], [4, 7], [(0, tag_lk[TAG_SH_TAN])]),
+            ([], [], [5, 7], [(0, tag_lk[TAG_SH_TAN])]),
+            # Shadda + vowel/sukun (both orders) or bare shadda -> TAG_SHADDA
+            ([], [], [7, 1], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [7, 2], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [7, 3], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [7, 6], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [1, 7], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [2, 7], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [3, 7], [(0, tag_lk[TAG_SHADDA])]),
+            ([], [], [7], [(0, tag_lk[TAG_SHADDA])]),
+            # Single marks
+            ([], [], [4], [(0, tag_lk[TAG_TAN_F])]),
+            ([], [], [5], [(0, tag_lk[TAG_TAN_DK])]),
+            ([], [], [1], [(0, tag_lk[TAG_FATHA])]),
+            ([], [], [2], [(0, tag_lk[TAG_DAMMA])]),
+            ([], [], [3], [(0, tag_lk[TAG_KASRA])]),
+            ([], [], [6], [(0, tag_lk[TAG_SUKUN])]),
+            # Fallback: bare letter
+            ([], [], [], [(0, tag_lk[TAG_BARE])]),
+        ]
+    }
+    st_p0 = make_chain_fmt2_subtable(gmap, p0_inp, {}, p0_la, p0_rules, A)
+    add_ccmp(wrap_extension_lookup([st_p0], flags=FLAG_MFS_ONLY, markFilterSet=4))
+
+    # -----------------------------------------------------------------------
+    # PASS 1: Classify Spaces & Hemistich Delimiters [IGNORE_MARKS]
+    #   - Single space between two Arabic letters -> SP_WORD + NOOP (word boundary inside hemistich)
+    #   - Multi-space (space next to space) or delimiter char -> glyph + SEP (hemistich boundary!)
+    # -----------------------------------------------------------------------
+    all_T_glyphs = [T[ti][li] for ti in range(N_TAGS) for li in range(36)]
+    lk_sp_to_word = add_helper(make_mult_lookup({sp_g: [SP_WORD, NOOP]}))
+    lk_sp_to_sep = add_helper(make_mult_lookup({sp_g: [sp_g, SEP]}))
+    lk_delim_to_sep = add_helper(make_mult_lookup({g: [g, SEP] for g in delim_glyphs}))
+
+    # 1a: Single space preceded by Arabic AND followed by Arabic -> SP_WORD, NOOP
+    #     Space preceded or followed by space -> space, SEP
+    p1_bt = {g: 1 for g in all_T_glyphs}
+    p1_bt[sp_g] = 2
+    p1_la = {g: 1 for g in all_T_glyphs}
+    p1_la[sp_g] = 2
+    st_p1a = make_chain_fmt2_subtable(
+        gmap, {sp_g: 1}, p1_bt, p1_la,
+        {1: [
+            ([1], [], [1], [(0, lk_sp_to_word)]),  # Arabic + single space + Arabic -> word space!
+            ([2], [], [], [(0, lk_sp_to_sep)]),    # 2nd+ consecutive space -> hemistich sep!
+            ([], [], [2], [(0, lk_sp_to_sep)]),    # 1st of 2+ consecutive spaces -> hemistich sep!
+        ]},
+        [sp_g]
+    )
+    add_ccmp(wrap_extension_lookup([st_p1a], flags=IGNORE_MARKS))
+    # 1b: Explicit delimiter punctuation (*, /, |, —, •, …, \t, etc.) -> emit SEP
+    if delim_glyphs:
+        add_ccmp(make_mult_lookup({g: [g, SEP] for g in delim_glyphs}, flags=IGNORE_MARKS))
+
+    # Helper class maps for ALL Arabic letters (by letter identity 1..36)
+    # Note: we'll include all T[ti][li] AND ALIF_WASL_* AND FORCE_* AND MADD_* AND DONE* where needed!
+    def build_letter_id_map(include_extra=True):
+        m = {}
+        for ti in range(N_TAGS):
+            for li in range(36):
+                m[T[ti][li]] = 1 + li
+        if include_extra:
+            for li in range(36):
+                m[DONE[li]] = 1 + li
+                m[FORCE_10[li]] = 1 + li
+                m[FORCE_SIL[li]] = 1 + li
+            m[ALIF_WASL_START] = 1 + LETTER_TO_IDX["ا"]
+            m[ALIF_WASL_MID] = 1 + LETTER_TO_IDX["ا"]
+            m[MADD_A] = 1 + LETTER_TO_IDX["ا"]
+            m[MADD_Y_MAQ] = 1 + LETTER_TO_IDX["ى"]
+            m[MADD_W] = 1 + LETTER_TO_IDX["و"]
+            m[MADD_Y] = 1 + LETTER_TO_IDX["ي"]
+            m[DONE_PLURAL_A] = 1 + LETTER_TO_IDX["ا"]
+            m[DONE_TAN_ALIF] = 1 + LETTER_TO_IDX["ا"]
+            m[DONE_TAN_YMAQ] = 1 + LETTER_TO_IDX["ى"]
+        return m
+
+    all_ar_T = set(all_T_glyphs)
+    alif_li = LETTER_TO_IDX["ا"]
+    lam_li = LETTER_TO_IDX["ل"]
+    waw_li = LETTER_TO_IDX["و"]
+    ya_li = LETTER_TO_IDX["ي"]
+    ymaq_li = LETTER_TO_IDX["ى"]
+    ha_li = LETTER_TO_IDX["ه"]
+    mim_li = LETTER_TO_IDX["م"]
+
+    # -----------------------------------------------------------------------
+    # PASS 2.0: Tag word-start ALIF_WASL_START / ALIF_WASL_MID! [IGNORE_MARKS]
+    #   Matches `is_wasl_word(toks)` in arud_engine.py:
+    #     1) word-start ا (bare/fat/kas) + ل + any Arabic letter
+    #     2) word-start ا (bare/fat/dam/kas) + consonant (!= ا,ى) with (sukun or shadda/sh_tan) + any Arabic
+    #     3) word-start ا (bare/fat/dam/kas) + bare consonant (!= ا,ى) + non-(bare/suk/fat/tanf ا/ى/و/ي) Arabic
+    #   If preceded by SP_WORD -> ALIF_WASL_MID; else (hemistich start) -> ALIF_WASL_START!
+    # -----------------------------------------------------------------------
+    lk_to_wasl_s = add_helper(make_single_lookup({T[ti][alif_li]: ALIF_WASL_START for ti in (TAG_BARE, TAG_FATHA, TAG_DAMMA, TAG_KASRA)}))
+    lk_to_wasl_m = add_helper(make_single_lookup({T[ti][alif_li]: ALIF_WASL_MID for ti in (TAG_BARE, TAG_FATHA, TAG_DAMMA, TAG_KASRA)}))
+
+    p20_inp = {
+        T[TAG_BARE][alif_li]: 1,
+        T[TAG_FATHA][alif_li]: 1,
+        T[TAG_KASRA][alif_li]: 1,
+        T[TAG_DAMMA][alif_li]: 2,  # damma on ا only for non-الـ wasl (اُنظُر، اُكتُب)
+    }
+    p20_bt = {g: 1 for g in all_T_glyphs}  # 1 = preceded by Arabic letter (NOT word-start!)
+    p20_bt[SP_WORD] = 2                    # 2 = preceded by word space (mid-hemistich word-start!)
+
+    # LookAhead classes for is_wasl_word:
+    #   1: any ل (non-madd, non-alif) with bare/suk/sh/shtan
+    #   2: any ل with vowel/tanween/dagger (still الـ!)
+    #   3: non-ل, non-ا/ى consonant with sukun / shadda / sh_tan
+    #   4: non-ل, non-ا/ى consonant with BARE
+    #   5: bare/suk/fat/tanf of ا/ى OR bare of و/ي (potential madd after C1 -> blocks bare-C1 wasl!)
+    #   6: any other Arabic letter (valid 3rd letter of wasl word!)
+    p20_la = {}
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            ch = ARABIC_LETTERS[li]
+            if li == lam_li:
+                p20_la[g] = 1 if ti in (TAG_BARE, TAG_SUKUN, TAG_SHADDA, TAG_SH_TAN) else 2
+            elif ch in ("ا", "ى"):
+                p20_la[g] = 5 if ti in (TAG_BARE, TAG_SUKUN, TAG_FATHA, TAG_TAN_F) else 6
+            elif ch in ("و", "ي"):
+                if ti == TAG_BARE:
+                    p20_la[g] = 5
+                elif ti in (TAG_SUKUN, TAG_SHADDA, TAG_SH_TAN):
+                    p20_la[g] = 3
+                else:
+                    p20_la[g] = 6
+            else:
+                if ti in (TAG_SUKUN, TAG_SHADDA, TAG_SH_TAN):
+                    p20_la[g] = 3
+                elif ti == TAG_BARE:
+                    p20_la[g] = 4
+                else:
+                    p20_la[g] = 6
+
+    def wasl_rules_for(allow_al: bool):
+        rs = [([1], [], [], [])]  # Ignore if preceded by Arabic letter (mid-word!)
+        # 1) الـ: lam (1 or 2) + any Arabic (1..6)
+        if allow_al:
+            for c_l in (1, 2):
+                for c3 in (1, 2, 3, 4, 5, 6):
+                    rs.append(([2], [], [c_l, c3], [(0, lk_to_wasl_m)]))
+                    rs.append(([], [], [c_l, c3], [(0, lk_to_wasl_s)]))
+        # 2) Non-الـ with sukun/shadda C1 (class 3) + any Arabic (1..6)
+        for c3 in (1, 2, 3, 4, 5, 6):
+            rs.append(([2], [], [3, c3], [(0, lk_to_wasl_m)]))
+            rs.append(([], [], [3, c3], [(0, lk_to_wasl_s)]))
+        # 3) Non-الـ with bare C1 (class 4) + non-madd C2 (classes 1,2,3,4,6 — NOT 5!)
+        for c3 in (1, 2, 3, 4, 6):
+            rs.append(([2], [], [4, c3], [(0, lk_to_wasl_m)]))
+            rs.append(([], [], [4, c3], [(0, lk_to_wasl_s)]))
+        return rs
+
+    st_p20 = make_chain_fmt2_subtable(
+        gmap, p20_inp, p20_bt, p20_la,
+        {1: wasl_rules_for(True), 2: wasl_rules_for(False)},
+        list(p20_inp.keys())
+    )
+    add_ccmp(wrap_extension_lookup([st_p20], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.1: Exact Special Orthographic Words (~90 words) [IGNORE_MARKS]
+    #   Includes: الله/لله/بالله/والله/فالله/تالله, وهو/فهو/لهو/وهي/فهي/لهي,
+    #             أنا/وأنا/فأنا (mid-line), الذي/التي/الذين/اللاتي/اللائي/اللواتي (+ prefixes),
+    #             هذا/هذه/ذلك/لكن/إله/الإله/الرحمن/أولئك/أولو/أولي/مائة/عمرو/داود/طه/يس (+ prefixes)
+    # -----------------------------------------------------------------------
+    # To match exact full words cleanly (ensuring no Arabic letter immediately before or after!),
+    # remember in OpenType we can't say "not Arabic" directly — so we first put an ignore rule
+    # if preceded by Arabic OR followed by Arabic? Better: in Pass 2.1a handle exact whole-word
+    # substitutions by matching with length-safe backtrack/lookahead guards!
+    # Wait: even simpler! Every special word has exact length L (2..8).
+    # Create a tiny word-boundary wrapper: we have ONLY ~90 special words!
+    # For any special word W, if we put TWO ignore rules right before W's rule in the SAME bucket:
+    #   - Backtrack = [ANY_AR], Input = [W] -> ignore!
+    #   - Input = [W], LookAhead = [ANY_AR] -> ignore!
+    #   - Input = [W] -> apply exact actions!
+    # THAT WORKS 100% EXACTLY IN ONE SINGLE ChainContextSubst FORMAT 2 LOOKUP!!
+
+    # Build Input/Context class map for Pass 2.1:
+    #   1..36: letter identity (all T[ti][li], except ALIF_WASL_START = 37, ALIF_WASL_MID = 38)
+    #   39: ه with VOWEL (fat/dam/kas)  -> split ه so الله/لله/وهو distinguish vowel vs bare/sukun on final letter!
+    #   40: ه with BARE/SUKUN
+    #   41: و with VOWEL (for وهو/فهو/لهو final و)
+    #   42: ي with VOWEL (for وهي/فهي/لهي final ي)
+    # Actually simpler: let's keep 1..36 for normal letters, 37=ALIF_WASL_START, 38=ALIF_WASL_MID,
+    # 39=ه_VOW, 40=ه_SK, 41=و_VOW, 42=و_SK, 43=ي_VOW, 44=ي_SK!
+    p21_cls = {}
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            if li == ha_li:
+                p21_cls[g] = 39 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 40
+            elif li == waw_li:
+                p21_cls[g] = 41 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 42
+            elif li == ya_li:
+                p21_cls[g] = 43 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 44
+            else:
+                p21_cls[g] = 1 + li
+    p21_cls[ALIF_WASL_START] = 37
+    p21_cls[ALIF_WASL_MID] = 38
+
+    def ch_classes_p21(ch: str, pos: int = -1, word_len: int = 0) -> list[int]:
+        if ch == "ا" and pos == 0:
+            return [37, 38, 1 + alif_li]
+        if ch == "ه":
+            return [39, 40]
+        if ch == "و":
+            return [41, 42]
+        if ch == "ي":
+            return [43, 44]
+        return [1 + LETTER_TO_IDX[ch]]
+
+    # Context class for Backtrack / LookAhead in Pass 2.1:
+    #   1: ANY Arabic letter (all keys in p21_cls + DONE)
+    #   2: SP_WORD (used to detect mid-line for أنا!)
+    p21_ctx = {g: 1 for g in p21_cls}
+    for g in DONE:
+        p21_ctx[g] = 1
+    p21_ctx[SP_WORD] = 2
+
+    p21_buckets = defaultdict(list)
+
+    def add_exact_word_rule(word: str, acts_by_combo_fn, require_midline: bool = False):
+        """Add exact whole-word rule(s) for `word` with full left/right word-boundary guards."""
+        # Expand class options per character (keep combos tiny: only ا at pos 0, ه, و, ي expand)
+        opts = []
+        for idx, ch in enumerate(word):
+            opts.append(ch_classes_p21(ch, idx, len(word)))
+        import itertools
+        for combo in itertools.product(*opts):
+            c0 = combo[0]
+            tail = list(combo[1:])
+            acts = acts_by_combo_fn(combo)
+            if acts is None:
+                continue
+            # Sort actions descending by SequenceIndex just in case
+            acts = sorted(acts, key=lambda x: -x[0])
+            # Guard 1: ignore if preceded by Arabic letter
+            p21_buckets[c0].append(([1], tail, [], []))
+            # Guard 2: ignore if followed by Arabic letter
+            p21_buckets[c0].append(([], tail, [1], []))
+            if require_midline:
+                # Only match when followed by SP_WORD (i.e. NOT last word of hemistich!)
+                p21_buckets[c0].append(([], tail, [2], acts))
+            else:
+                p21_buckets[c0].append(([], tail, [], acts))
+
+    # 2.1a: الله / بالله / والله / فالله / تالله
+    for w in ("الله", "بالله", "والله", "فالله", "تالله"):
+        def _allah_acts(combo, w=w):
+            # If w == "الله": pos 0 is ا (37=start -> "1", 38=mid -> ""), pos 1 is ل ("0"), pos 2 is ل ("10"), pos 3 is ه (39->"1", 40->"0")
+            # Note: hemistich-final "1" -> "10" is AUTOMATICALLY done by Pass 2.6 hemistich-end ishba!
+            if w == "الله":
+                a0 = emit_lk["1"] if combo[0] == 37 else emit_lk[""]
+                a3 = emit_lk["1"] if combo[3] == 39 else emit_lk["0"]
+                return [(0, a0), (1, emit_lk["0"]), (2, emit_lk["10"]), (3, a3)]
+            else:
+                a4 = emit_lk["1"] if combo[4] == 39 else emit_lk["0"]
+                return [(0, emit_lk["1"]), (1, emit_lk[""]), (2, emit_lk["0"]), (3, emit_lk["10"]), (4, a4)]
+        add_exact_word_rule(w, _allah_acts)
+
+    # 2.1b: لله / ولله / فلله
+    for w in ("لله", "ولله", "فلله"):
+        def _lillah_acts(combo, w=w):
+            off = 0 if w == "لله" else 1
+            acts = [] if off == 0 else [(0, emit_lk["1"])]
+            a_end = emit_lk["1"] if combo[off + 2] == 39 else emit_lk["0"]
+            acts.extend([(off, emit_lk["10"]), (off + 1, emit_lk["10"]), (off + 2, a_end)])
+            return acts
+        add_exact_word_rule(w, _lillah_acts)
+
+    # 2.1c: وَهُوَ / فَهُوَ / لَهُوَ / وَهِيَ / فَهِيَ / لَهِيَ -> 101 (or 100 if final bare/suk)
+    for w in ("وهو", "فهو", "لهو", "وهي", "فهي", "لهي"):
+        def _wahuwa_acts(combo):
+            # pos 0 -> 1, pos 1 (ه) -> 0, pos 2 (و/ي) -> 1 (even if bare mid-line; final ishba handles end!)
+            is_vow = combo[2] in (41, 43)
+            return [(0, emit_lk["1"]), (1, emit_lk["0"]), (2, emit_lk["1"] if is_vow else emit_lk["1"])]
+        add_exact_word_rule(w, _wahuwa_acts)
+
+    # 2.1d: أنا / وأنا / فأنا (mid-line only -> drop trailing alif: 11 / 111!)
+    for w in ("أنا", "وأنا", "فأنا"):
+        def _ana_acts(combo, w=w):
+            if len(w) == 3:
+                return [(0, emit_lk["1"]), (1, emit_lk["1"]), (2, emit_lk[""])]
+            return [(0, emit_lk["1"]), (1, emit_lk["1"]), (2, emit_lk["1"]), (3, emit_lk[""])]
+        add_exact_word_rule(w, _ana_acts, require_midline=True)
+
+    # 2.1e: الذي / التي / الذين / اللاتي / اللائي / اللواتي (+ prefixes!)
+    for w in SINGLE_LAM_REL:
+        def _rel_acts(combo, w=w):
+            if w.startswith("لل"):
+                # لِ (1) + ل (01) -> rest handled by normal rules!
+                return [(0, emit_lk["1"]), (1, emit_lk["01"])]
+            elif w[0] == "ا":
+                a0 = emit_lk["1"] if combo[0] == 37 else emit_lk[""]
+                return [(0, a0), (1, emit_lk["01"])]
+            else:
+                # والـ / فالـ / بالـ / كالـ -> pref(1), ا(""), ل(01)
+                return [(0, emit_lk["1"]), (1, emit_lk[""]), (2, emit_lk["01"])]
+        add_exact_word_rule(w, _rel_acts)
+
+    # 2.1f: Hidden alif / silent waw words (+ single prefix و/ف/ب/ك/ل!)
+    # Exclude الله/لله/بالله/والله/فالله/تالله already handled above
+    handled_allah = {"الله", "لله", "بالله", "والله", "فالله", "تالله"}
+    no_prefix_special = {"يس", "طه"}
+    expanded_special = {}
+    for w, smap in HIDDEN_ALIF_EXACT.items():
+        if w in handled_allah or not smap:
+            continue
+        expanded_special[w] = smap
+        if w in no_prefix_special:
+            continue
+        for pref in SINGLE_PREFIXES:
+            pw = pref + w
+            if pw not in HIDDEN_ALIF_EXACT and pw not in handled_allah:
+                expanded_special[pw] = {k + 1: v for k, v in smap.items()}
+
+    for w, smap in sorted(expanded_special.items(), key=lambda kv: (-len(kv[0]), kv[0])):
+        def _spec_acts(combo, smap=smap):
+            acts = []
+            for pos, act in smap.items():
+                if act == "add0":
+                    acts.append((pos, lk_force_10))
+                elif act == "silent":
+                    acts.append((pos, lk_force_sil))
+            return acts
+        add_exact_word_rule(w, _spec_acts)
+
+    st_p21 = build_chunked_chain_subtables(gmap, p21_cls, p21_ctx, p21_ctx, p21_buckets)
+    add_ccmp(wrap_extension_lookup(st_p21, flags=IGNORE_MARKS))
+    print(f"   Pass 2.1 (Special Words): {len(expanded_special) + len(SINGLE_LAM_REL) + 17} words -> {len(st_p21)} subtables")
+
+    # Pass 2.1g: 55 closed-class Arabic function words when typed 100% BARE (zero user marks)!
+    # Upgrades specific TAG_BARE positions -> TAG_FATHA or TAG_SHADDA so subsequent madd & التقاء الساكنين
+    # rules still fire cleanly (e.g. `من البيت` -> 110, `على الأرض` -> 110, `قِفا نَبكِ من ذِكرى` works!).
+    BARE_FUNC_WORDS: dict[str, dict[int, int]] = {
+        # 2-letter C+sukun/wasl -> pos 0 = FATHA (10 normally, 11 before wasl!)
+        "من": {0: TAG_FATHA}, "عن": {0: TAG_FATHA}, "قد": {0: TAG_FATHA},
+        "لم": {0: TAG_FATHA}, "لن": {0: TAG_FATHA}, "لو": {0: TAG_FATHA},
+        "أو": {0: TAG_FATHA}, "هل": {0: TAG_FATHA}, "بل": {0: TAG_FATHA},
+        "إن": {0: TAG_FATHA}, "أن": {0: TAG_FATHA}, "هم": {0: TAG_FATHA},
+        "كم": {0: TAG_FATHA}, "مذ": {0: TAG_FATHA}, "إذ": {0: TAG_FATHA},
+        # 2-letter CV+CV or CV+shadda
+        "هو": {0: TAG_FATHA, 1: TAG_FATHA}, "هي": {0: TAG_FATHA, 1: TAG_FATHA},
+        "ثم": {0: TAG_FATHA, 1: TAG_SHADDA}, "كل": {0: TAG_FATHA, 1: TAG_SHADDA},
+        # 3-letter CV+CV+madd (110, drops madd before wasl!)
+        "على": {0: TAG_FATHA, 1: TAG_FATHA}, "إلى": {0: TAG_FATHA, 1: TAG_FATHA},
+        "إذا": {0: TAG_FATHA}, "كما": {0: TAG_FATHA}, "بما": {0: TAG_FATHA},
+        "لنا": {0: TAG_FATHA}, "بنا": {0: TAG_FATHA},
+        # 3-letter CV+shadda+madd (1010, drops madd before wasl!)
+        "حتى": {0: TAG_FATHA, 1: TAG_SHADDA}, "إلا": {0: TAG_FATHA, 1: TAG_SHADDA},
+        "لما": {0: TAG_FATHA, 1: TAG_SHADDA}, "مما": {0: TAG_FATHA, 1: TAG_SHADDA},
+        "عما": {0: TAG_FATHA, 1: TAG_SHADDA}, "منا": {0: TAG_FATHA, 1: TAG_SHADDA},
+        "عنا": {0: TAG_FATHA, 1: TAG_SHADDA},
+        # 3-letter CVC+CV (101)
+        "بين": {0: TAG_FATHA, 2: TAG_FATHA}, "عند": {0: TAG_FATHA, 2: TAG_FATHA},
+        "بعد": {0: TAG_FATHA, 2: TAG_FATHA}, "قبل": {0: TAG_FATHA, 2: TAG_FATHA},
+        "تحت": {0: TAG_FATHA, 2: TAG_FATHA}, "فوق": {0: TAG_FATHA, 2: TAG_FATHA},
+        "حول": {0: TAG_FATHA, 2: TAG_FATHA}, "غير": {0: TAG_FATHA, 2: TAG_FATHA},
+        "مثل": {0: TAG_FATHA, 2: TAG_FATHA}, "نحو": {0: TAG_FATHA, 2: TAG_FATHA},
+        "ليس": {0: TAG_FATHA, 2: TAG_FATHA}, "كان": {2: TAG_FATHA},
+        "دون": {2: TAG_FATHA}, "لهم": {0: TAG_FATHA, 1: TAG_FATHA},
+        "بهم": {0: TAG_FATHA, 1: TAG_FATHA}, "لها": {0: TAG_FATHA},
+        "بها": {0: TAG_FATHA}, "بكم": {0: TAG_FATHA, 1: TAG_FATHA},
+        "لكم": {0: TAG_FATHA, 1: TAG_FATHA},
+        # 4-letter / 5-letter common prepositional phrases
+        "فيها": {0: TAG_FATHA}, "منها": {0: TAG_FATHA}, "عنها": {0: TAG_FATHA},
+        "فيما": {0: TAG_FATHA}, "فيهم": {0: TAG_FATHA, 2: TAG_FATHA},
+        "منهم": {0: TAG_FATHA, 2: TAG_FATHA}, "عنهم": {0: TAG_FATHA, 2: TAG_FATHA},
+        "عليها": {0: TAG_FATHA, 1: TAG_FATHA}, "إليها": {0: TAG_FATHA, 1: TAG_FATHA},
+        "عليهم": {0: TAG_FATHA, 1: TAG_FATHA, 3: TAG_FATHA},
+        "إليهم": {0: TAG_FATHA, 1: TAG_FATHA, 3: TAG_FATHA},
+    }
+    lk_bare_to_fat = add_helper(make_single_lookup({T[TAG_BARE][li]: T[TAG_FATHA][li] for li in range(36)}))
+    lk_bare_to_sh = add_helper(make_single_lookup({T[TAG_BARE][li]: T[TAG_SHADDA][li] for li in range(36)}))
+    bf_inp = {T[TAG_BARE][li]: 1 + li for li in range(36)}
+    bf_ctx = {g: 1 for g in all_T_glyphs + DONE + [ALIF_WASL_START, ALIF_WASL_MID, DONE_WASL_A] + FORCE_10 + FORCE_SIL}
+    bf_buckets = defaultdict(list)
+    for w, pos_map in BARE_FUNC_WORDS.items():
+        c0 = 1 + LETTER_TO_IDX[w[0]]
+        tail = [1 + LETTER_TO_IDX[ch] for ch in w[1:]]
+        acts = sorted(
+            [(pos, lk_bare_to_fat if tgt == TAG_FATHA else lk_bare_to_sh) for pos, tgt in pos_map.items()],
+            key=lambda x: -x[0],
+        )
+        bf_buckets[c0].append(([1], tail, [], []))  # ignore if preceded by Arabic
+        bf_buckets[c0].append(([], tail, [1], []))  # ignore if followed by Arabic
+        bf_buckets[c0].append(([], tail, [], acts))
+    st_bf = build_chunked_chain_subtables(gmap, bf_inp, bf_ctx, bf_ctx, bf_buckets)
+    add_ccmp(wrap_extension_lookup(st_bf, flags=IGNORE_MARKS))
+
+    # Immediately emit FORCE_SIL -> DONE + NOOP, and FORCE_10 -> DONE + 10 (or 1 if word-end before wasl)
+    # Wait: only طه has FORCE_10 at word end! Handle word-end before wasl cleanly!
+    lk_f10_emit_10 = add_helper(make_mult_lookup({FORCE_10[li]: [DONE[li], B1, B0] for li in range(36)}))
+    lk_f10_emit_1 = add_helper(make_mult_lookup({FORCE_10[li]: [DONE[li], B1] for li in range(36)}))
+    st_f10 = make_chain_fmt2_subtable(
+        gmap,
+        {g: 1 for g in FORCE_10},
+        {},
+        {SP_WORD: 1, ALIF_WASL_MID: 2},
+        {1: [([], [], [1, 2], [(0, lk_f10_emit_1)]), ([], [], [], [(0, lk_f10_emit_10)])]},
+        FORCE_10
+    )
+    add_ccmp(wrap_extension_lookup([st_f10], flags=IGNORE_MARKS))
+    add_ccmp(make_mult_lookup({FORCE_SIL[li]: [DONE[li], NOOP] for li in range(36)}, flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.2: Definite Article الـ (0/1/2 prefixes + للـ) & Non-الـ Prefixed Wasl [IGNORE_MARKS]
+    # -----------------------------------------------------------------------
+    # Build Input/Context classes for Pass 2.2:
+    #   1: ALIF_WASL_START
+    #   2: ALIF_WASL_MID
+    #   3: ا (bare/fat/kas) mid-word (after prefix و/ف/ب/ك/أ)
+    #   4: ا (dam) mid-word (non-الـ wasl after prefix)
+    #   5: ل (bare/suk)
+    #   6: ل (kasra)  (for لِلـ!)
+    #   7: ل (other tags)
+    #   8: و/ف (any tag)
+    #   9: ب/ك (any tag)
+    #  10: أ (any tag)
+    #  11: و/ف/ب/ك/ل with EXPLICIT VOWEL (fat/dam/kas) -> for non-الـ prefixed wasl!
+    #  Wait: don't overlap 8/9/11! Split cleanly:
+    #   8: و/ف (vow), 9: و/ف (non-vow)
+    #  10: ب/ك (vow), 11: ب/ك (non-vow)
+    #  12: أ (any)
+    #  13: SUN letter (shadda / sh_tan) -> needs shadda stripped after ل!
+    #  14: SUN letter (other tags)
+    #  15: MOON consonant (sukun / shadda / sh_tan, non-ا/ى)
+    #  16: MOON consonant (bare, non-ا/ى/و/ي)
+    #  17: bare/suk/fat/tanf ا/ى or bare و/ي (madd-like, blocks bare-C1 wasl)
+    #  18: any other T Arabic letter (including DONE!)
+    # Wait: let's split Pass 2.2 into TWO super-clean, zero-overlap lookups:
+    #   Pass 2.2a: Definite article الـ & للـ (with sun-letter shadda stripping!)
+    #   Pass 2.2b: Non-الـ hamzat wasl (ALIF_WASL_START/MID + prefixed {وَ,فَ,لَ,بِ,كَ}+ا+wasl)!
+
+    # --- Pass 2.2a: الـ and للـ ---
+    p22a_cls = {}
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            ch = ARABIC_LETTERS[li]
+            if li == alif_li and ti in (TAG_BARE, TAG_FATHA, TAG_KASRA):
+                p22a_cls[g] = 3
+            elif li == lam_li:
+                if ti in (TAG_SHADDA, TAG_SH_TAN):
+                    p22a_cls[g] = 10  # لَّ after الـ is a sun letter with shadda (اللَّيلِ, اللِّوى)!
+                elif ti in (TAG_BARE, TAG_SUKUN):
+                    p22a_cls[g] = 4
+                elif ti == TAG_KASRA:
+                    p22a_cls[g] = 5
+                else:
+                    p22a_cls[g] = 6
+            elif ch in ("و", "ف"):
+                p22a_cls[g] = 7
+            elif ch in ("ب", "ك"):
+                p22a_cls[g] = 8
+            elif ch == "أ":
+                p22a_cls[g] = 9
+            elif ch in SUN_LETTERS and ti in (TAG_SHADDA, TAG_SH_TAN):
+                p22a_cls[g] = 10
+            else:
+                p22a_cls[g] = 11
+    p22a_cls[ALIF_WASL_START] = 1
+    p22a_cls[ALIF_WASL_MID] = 2
+
+    p22a_bt = dict(p22a_cls)
+    for g in DONE:
+        p22a_bt[g] = 11
+    p22a_la = dict(p22a_bt)
+    any_ar_p22a = list(range(1, 12))
+    lam_any = (4, 5, 6)
+
+    p22a_buckets = defaultdict(list)
+    # Helper to add الـ rules with sun-shadda strip when C_after is class 10 (sun shadda) OR normal when any other Arabic!
+    # Rule A: ALIF_WASL_START (1) + ل (4,5,6) + [10 -> strip sun shadda] / [other ar]
+    for cl in lam_any:
+        p22a_buckets[1].append(([], [cl, 10], [], [(2, lk_strip_sun_sh), (1, emit_lk["0"]), (0, emit_lk["1"])]))
+        for ca in any_ar_p22a:
+            if ca != 10:
+                p22a_buckets[1].append(([], [cl], [ca], [(1, emit_lk["0"]), (0, emit_lk["1"])]))
+    # Rule B: ALIF_WASL_MID (2) + ل (4,5,6) + [10] / [other]
+    for cl in lam_any:
+        p22a_buckets[2].append(([], [cl, 10], [], [(2, lk_strip_sun_sh), (1, emit_lk["0"]), (0, emit_lk[""])]))
+        for ca in any_ar_p22a:
+            if ca != 10:
+                p22a_buckets[2].append(([], [cl], [ca], [(1, emit_lk["0"]), (0, emit_lk[""])]))
+
+    # For word-start prefix rules (7=و/ف, 8=ب/ك, 9=أ, 5=لِ), FIRST add Backtrack=[any Arabic] ignore rule!
+    for c_pref in (7, 8, 9, 5):
+        for cb in any_ar_p22a:
+            p22a_buckets[c_pref].append(([cb], [], [], []))  # ignore mid-word!
+
+    # Rule C: Double prefix (و/ف = 7) + (ب/ك = 8) + ا (3) + ل (4,5,6) + Arabic
+    for cl in lam_any:
+        p22a_buckets[7].append(([], [8, 3, cl, 10], [], [(4, lk_strip_sun_sh), (3, emit_lk["0"]), (2, emit_lk[""]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
+        for ca in any_ar_p22a:
+            if ca != 10:
+                p22a_buckets[7].append(([], [8, 3, cl], [ca], [(3, emit_lk["0"]), (2, emit_lk[""]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
+    # Rule D: Double prefix (و/ف = 7) + لِ (5) + ل (4) + Arabic (وَلِلـ / فَلِلـ)
+    p22a_buckets[7].append(([], [5, 4, 10], [], [(3, lk_strip_sun_sh), (2, emit_lk["0"]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
+    for ca in any_ar_p22a:
+        if ca != 10:
+            p22a_buckets[7].append(([], [5, 4], [ca], [(2, emit_lk["0"]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
+    # Rule E: Single prefix (7=و/ف, 8=ب/ك, 9=أ) + ا (3) + ل (4,5,6) + Arabic
+    for c_pref in (7, 8, 9):
+        for cl in lam_any:
+            p22a_buckets[c_pref].append(([], [3, cl, 10], [], [(3, lk_strip_sun_sh), (2, emit_lk["0"]), (1, emit_lk[""]), (0, emit_lk["1"])]))
+            for ca in any_ar_p22a:
+                if ca != 10:
+                    p22a_buckets[c_pref].append(([], [3, cl], [ca], [(2, emit_lk["0"]), (1, emit_lk[""]), (0, emit_lk["1"])]))
+    # Rule F: Single prefix لِ (5) + ل (4) + Arabic (لِلـ)
+    p22a_buckets[5].append(([], [4, 10], [], [(2, lk_strip_sun_sh), (1, emit_lk["0"]), (0, emit_lk["1"])]))
+    for ca in any_ar_p22a:
+        if ca != 10:
+            p22a_buckets[5].append(([], [4], [ca], [(1, emit_lk["0"]), (0, emit_lk["1"])]))
+
+    st_p22a = build_chunked_chain_subtables(gmap, p22a_cls, p22a_bt, p22a_la, p22a_buckets)
+    add_ccmp(wrap_extension_lookup(st_p22a, flags=IGNORE_MARKS))
+
+    # --- Pass 2.2b: Non-الـ Hamzat Wasl (standalone ALIF_WASL_* + prefixed {وَ,فَ,لَ,بِ,كَ}+ا+wasl) ---
+    # 1) Standalone remaining ALIF_WASL_START -> 1, ALIF_WASL_MID -> "" (keep ALIF_WASL_MID? WAIT!!
+    #    HOLD ON!! We STILL need ALIF_WASL_MID visible for التقاء الساكنين in Pass 2.3/2.4!!
+    #    DON'T convert ALIF_WASL_MID to DONE yet! Wait: in Pass 2.2a, ALIF_WASL_MID WAS converted to DONE[alif]!
+    #    OH!! THANK GOODNESS WE JUST CAUGHT THAT!!
+    #    If Pass 2.2a converted ALIF_WASL_MID -> DONE[alif], then Pass 2.3's `LookAhead = [SP_WORD, ALIF_WASL_MID]`
+    #    WOULD NEVER MATCH `في البَيتِ`!!
+    #    FIX: Emit a dedicated `DONE_WASL_A` glyph (instead of `DONE[alif]`) whenever `ALIF_WASL_MID` is emitted!
+    #    Then `التقاء الساكنين` simply checks `LookAhead = [SP_WORD, DONE_WASL_A]` — works for BOTH الـ AND ابن/استغفر/الله/الذي!!)
+    # WAIT A SECOND!! CHECK الله AND الذي IN PASS 2.1 TOO!!
+    #   When الله or الذي starts with ALIF_WASL_MID (class 38), emitting `DONE_WASL_A` for ALIF_WASL_MID
+    #   means `كَسا اللَّهُ`, `في الَّذي`, `في البَيتِ`, `في اِنتِظارِ` ALL end up with `DONE_WASL_A` at index 0!!
+    #   OH!! WHAT A 1000-IQ CATCH RIGHT BEFORE COMPILING!!
+    # Patch emit_lk[""] so ALIF_WASL_MID ALWAYS maps to [DONE_WASL_A, NOOP] instead of [DONE[alif], NOOP]!
+    lookups[emit_lk[""]].SubTable[0].mapping[ALIF_WASL_MID] = [DONE_WASL_A, NOOP]
+
+    # Now emit remaining non-الـ ALIF_WASL_START -> 1 and ALIF_WASL_MID -> DONE_WASL_A + NOOP!
+    add_ccmp(make_mult_lookup({ALIF_WASL_START: [DONE[alif_li], B1], ALIF_WASL_MID: [DONE_WASL_A, NOOP]}, flags=IGNORE_MARKS))
+
+    # Prefixed non-الـ hamzat wasl: word-start {و/ف/ل/ب/ك with VOWEL} + ا (bare/fat/dam/kas) + (sukun/shadda C1 OR bare C1 not before madd)
+    p22b_inp = {}
+    for ch in ("و", "ف", "ل", "ب", "ك"):
+        li = LETTER_TO_IDX[ch]
+        for ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA):
+            p22b_inp[T[ti][li]] = 1
+    for ti in (TAG_BARE, TAG_FATHA, TAG_DAMMA, TAG_KASRA):
+        p22b_inp[T[ti][alif_li]] = 2
+    p22b_bt = {g: 1 for g in all_T_glyphs}
+    for g in DONE + [DONE_WASL_A]:
+        p22b_bt[g] = 1
+    # LookAhead for C1 and C2 (reuse p20_la logic!)
+    p22b_la = dict(p20_la)
+    for g in DONE + [DONE_WASL_A]:
+        p22b_la[g] = 6
+    p22b_rules = {
+        1: [
+            ([1], [], [], []),  # ignore if preceded by Arabic letter (not word start!)
+            # C1 is sukun/shadda (class 1 or 3) + any Arabic (1..6) -> prefix emits 1, ا emits ""!
+            *[([], [2], [c1, c2], [(1, emit_lk[""]), (0, emit_lk["1"])]) for c1 in (1, 3) for c2 in (1, 2, 3, 4, 5, 6)],
+            # C1 is bare non-madd (class 4) + non-madd C2 (1,2,3,4,6) -> prefix emits 1, ا emits ""!
+            *[([], [2], [4, c2], [(1, emit_lk[""]), (0, emit_lk["1"])]) for c2 in (1, 2, 3, 4, 6)],
+        ]
+    }
+    st_p22b = make_chain_fmt2_subtable(gmap, p22b_inp, p22b_bt, p22b_la, p22b_rules, list(p22b_inp.keys()))
+    add_ccmp(wrap_extension_lookup([st_p22b], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.3: Identify Genuine MADD Letters (MADD_A, MADD_Y_MAQ, MADD_W, MADD_Y) [IGNORE_MARKS]
+    #   Exact match to `is_madd_at(j)` in arud_engine.py!
+    # -----------------------------------------------------------------------
+    lk_to_madd = add_helper(make_single_lookup({
+        T[TAG_BARE][alif_li]: MADD_A,
+        T[TAG_SUKUN][alif_li]: MADD_A,
+        T[TAG_FATHA][alif_li]: MADD_A,
+        T[TAG_BARE][ymaq_li]: MADD_Y_MAQ,
+        T[TAG_SUKUN][ymaq_li]: MADD_Y_MAQ,
+        T[TAG_FATHA][ymaq_li]: MADD_Y_MAQ,
+        T[TAG_BARE][waw_li]: MADD_W,
+        T[TAG_SUKUN][waw_li]: MADD_W,  # also support explicit sukun on madd و/ي before wasl (فِيْ الْبَيْتِ)!
+        T[TAG_BARE][ya_li]: MADD_Y,
+        T[TAG_SUKUN][ya_li]: MADD_Y,
+    }))
+    # Note: wait! Don't mark diphthongs (بَيْنَ, حَوْمَلِ) with explicit SUKUN on يْ/وْ as MADD_W/MADD_Y
+    # because bare consonant BEFORE explicit sukun shouldn't happen (diphthongs have explicit fatha بَ),
+    # EXCEPT `MADD_W`/`MADD_Y` triggers `is_madd_at(i-1)` (bare consonant AFTER madd -> 1, like لَياليَ!).
+    # In بَينَ, ي is bare anyway; only bare و/ي (TAG_BARE) should become MADD_W/MADD_Y, matching arud_engine.py!
+    # Keep TAG_BARE only for و/ي to be 100% faithful to arud_engine.py!
+    lookups[lk_to_madd].SubTable[0].mapping.pop(T[TAG_SUKUN][waw_li], None)
+    lookups[lk_to_madd].SubTable[0].mapping.pop(T[TAG_SUKUN][ya_li], None)
+
+    p23_inp = {
+        T[TAG_BARE][alif_li]: 1,    # bare ا (check not plural وا at word end!)
+        T[TAG_SUKUN][alif_li]: 2,   # اْ / اَ -> always madd mid-word
+        T[TAG_FATHA][alif_li]: 2,
+        T[TAG_BARE][ymaq_li]: 2,    # ى -> always madd mid-word
+        T[TAG_SUKUN][ymaq_li]: 2,
+        T[TAG_FATHA][ymaq_li]: 2,
+        T[TAG_BARE][waw_li]: 3,     # bare و
+        T[TAG_BARE][ya_li]: 4,      # bare ي
+    }
+    # Backtrack classes:
+    #   1: any و (T[*][waw] or DONE[waw]) -> blocks plural ا at word end!
+    #   2: any TAN_F / SH_TAN letter -> blocks trailing ا/ى after fathatan (دارًا, فتًى)!
+    #   3: any other Arabic letter (means j > 0, NOT word start!)
+    p23_bt = {}
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            if li == waw_li:
+                p23_bt[g] = 1
+            elif ti in (TAG_TAN_F, TAG_SH_TAN):
+                p23_bt[g] = 2
+            else:
+                p23_bt[g] = 3
+    for li in range(36):
+        p23_bt[DONE[li]] = 1 if li == waw_li else 3
+    p23_bt[DONE_WASL_A] = 3
+
+    # LookAhead classes for madd detection:
+    #   1: bare ا (for plural وا check + glide before ا!)
+    #   2: suk/fat/tanf ا OR bare/suk/fat/tanf ى (blocks و/ي from being madd!)
+    #   3: bare و or bare ي (consecutive bare glides: عُيون، يُروي -> blocks first glide unless followed by 1/2!)
+    #   4: any other Arabic letter
+    p23_la = {}
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            if li == alif_li and ti == TAG_BARE:
+                p23_la[g] = 1
+            elif (li == alif_li and ti in (TAG_SUKUN, TAG_FATHA, TAG_TAN_F)) or (li == ymaq_li and ti in (TAG_BARE, TAG_SUKUN, TAG_FATHA, TAG_TAN_F)):
+                p23_la[g] = 2
+            elif li in (waw_li, ya_li) and ti == TAG_BARE:
+                p23_la[g] = 3
+            else:
+                p23_la[g] = 4
+    for g in DONE + [DONE_WASL_A]:
+        p23_la[g] = 4
+
+    p23_rules = {
+        # Class 1: bare ا
+        1: [
+            # After TAN_F (class 2) and NOT followed by Arabic (1..4) -> trailing silent ا (not madd)
+            ([2], [], [1], [(0, lk_to_madd)]),
+            ([2], [], [2], [(0, lk_to_madd)]),
+            ([2], [], [3], [(0, lk_to_madd)]),
+            ([2], [], [4], [(0, lk_to_madd)]),
+            ([2], [], [], []),
+            # After و (class 1) and followed by Arabic (1..4) -> IS madd (e.g. أَبواب، قَوام، نَوايا!)
+            ([1], [], [1], [(0, lk_to_madd)]),
+            ([1], [], [2], [(0, lk_to_madd)]),
+            ([1], [], [3], [(0, lk_to_madd)]),
+            ([1], [], [4], [(0, lk_to_madd)]),
+            # After و (class 1) at word end (no Arabic after) -> plural silent ا (NOT madd!)
+            ([1], [], [], []),
+            # After any other Arabic (class 3) -> IS madd!
+            ([3], [], [], [(0, lk_to_madd)]),
+        ],
+        # Class 2: اْ/اَ/ى (mid-word, not trailing ى after fathatan)
+        2: [
+            ([2], [], [1], [(0, lk_to_madd)]),
+            ([2], [], [2], [(0, lk_to_madd)]),
+            ([2], [], [3], [(0, lk_to_madd)]),
+            ([2], [], [4], [(0, lk_to_madd)]),
+            ([2], [], [], []),
+            ([1], [], [], [(0, lk_to_madd)]),
+            ([3], [], [], [(0, lk_to_madd)]),
+        ],
+        # Class 3: bare و (only mid-word: bt in 1,2,3)
+        3: [
+            # Plural ـوا at word end (LA = [1] NOT followed by Arabic): if LA = [1, ar] -> NOT madd (e.g. دَواوين); else IS madd!
+            *([([b], [], [1, c2], []) for b in (1, 2, 3) for c2 in (1, 2, 3, 4)]),
+            *([([b], [], [1], [(0, lk_to_madd)]) for b in (1, 2, 3)]),
+            # Before اْ/اَ/اً/ى (class 2) -> NOT madd (e.g. دَعواً, سَوى)
+            *([([b], [], [2], []) for b in (1, 2, 3)]),
+            # Before bare و/ي (class 3) followed by ا/ى (1 or 2) -> IS madd (e.g. مَرويّا -> wait: و before ي+ا -> و IS madd!)
+            *([([b], [], [3, c2], [(0, lk_to_madd)]) for b in (1, 2, 3) for c2 in (1, 2)]),
+            # Before bare و/ي (class 3) otherwise -> NOT madd (يُروي, يَنوي!)
+            *([([b], [], [3], []) for b in (1, 2, 3)]),
+            # Otherwise mid-word -> IS madd!
+            *([([b], [], [], [(0, lk_to_madd)]) for b in (1, 2, 3)]),
+        ],
+        # Class 4: bare ي (only mid-word: bt in 1,2,3)
+        4: [
+            # Before ا/ى (1 or 2) -> NOT madd (تَعيا, نَوايا, لَيالي)
+            *([([b], [], [1], []) for b in (1, 2, 3)]),
+            *([([b], [], [2], []) for b in (1, 2, 3)]),
+            # Before bare و/ي (3) followed by ا/ى (1 or 2) -> IS madd
+            *([([b], [], [3, c2], [(0, lk_to_madd)]) for b in (1, 2, 3) for c2 in (1, 2)]),
+            # Before bare و/ي (3) otherwise -> NOT madd (عُيون, غُيوم!)
+            *([([b], [], [3], []) for b in (1, 2, 3)]),
+            # Otherwise mid-word -> IS madd!
+            *([([b], [], [], [(0, lk_to_madd)]) for b in (1, 2, 3)]),
+        ],
+    }
+    st_p23 = make_chain_fmt2_subtable(gmap, p23_inp, p23_bt, p23_la, p23_rules, list(p23_inp.keys()))
+    add_ccmp(wrap_extension_lookup([st_p23], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.4: Bare Consonant Rules + Silent Plural/Tanween Alif + التقاء الساكنين [IGNORE_MARKS]
+    #   Run bare-consonant lookahead checks FIRST (while IS_MADD & اً/ىً are still intact!)
+    # -----------------------------------------------------------------------
+    # 2.4a: BARE consonant -> emit '1' if:
+    #   - followed by IS_MADD (داراً, يَقولُ, فِلَسطينُ, وَما, وَلاَ)
+    #   - followed by word-end Al-Diwan اً or ىً (داراً, حِمىً, فَتىً)
+    #   - followed by SHADDA or SH_TAN (بَنيَّ, عَلِيٌّ)
+    #   - non-word-end and preceded by IS_MADD (لَياليَ, رَواسيَ)
+    #   - word-end (not ا/ى) before [SP_WORD, DONE_WASL_A] (مِن البَيتِ, عَن الدّارِ)
+    #   Also SUKUN consonant at word-end before [SP_WORD, DONE_WASL_A] -> emit '1'!
+    madd_set = [MADD_A, MADD_Y_MAQ, MADD_W, MADD_Y]
+    p24a_inp = {}
+    for li in range(36):
+        ch = ARABIC_LETTERS[li]
+        p24a_inp[T[TAG_BARE][li]] = 2 if ch in ("ا", "ى") else 1
+        p24a_inp[T[TAG_SUKUN][li]] = 3
+
+    p24a_bt = {g: 1 for g in madd_set}  # 1 = preceded by IS_MADD
+    p24a_bt[T[TAG_BARE][waw_li]] = 2    # 2 = preceded by و (for plural وا check on class 2!)
+    p24a_bt[MADD_W] = 3                 # 3 = preceded by MADD_W (both madd AND و!)
+    for li in range(36):
+        p24a_bt[T[TAG_TAN_F][li]] = 4   # 4 = preceded by TAN_F (for trailing silent ا/ى!)
+        p24a_bt[T[TAG_SH_TAN][li]] = 4
+
+    # LookAhead classes for 2.4a:
+    #   1: IS_MADD
+    #   2: Al-Diwan اً or ىً (TAN_F on ا or ى)
+    #   3: SHADDA or SH_TAN
+    #   4: any other Arabic letter
+    #   5: SP_WORD
+    #   6: DONE_WASL_A
+    p24a_la = {}
+    for g in madd_set:
+        p24a_la[g] = 1
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            if ti == TAG_TAN_F and li in (alif_li, ymaq_li):
+                p24a_la[g] = 2
+            elif ti in (TAG_SHADDA, TAG_SH_TAN):
+                p24a_la[g] = 3
+            else:
+                p24a_la[g] = 4
+    for g in DONE + [DONE_WASL_A]:
+        p24a_la[g] = 4
+    p24a_la[SP_WORD] = 5
+    p24a_la[DONE_WASL_A] = 6  # Note: DONE_WASL_A is only at word start after SP_WORD!
+
+    ar_la_24a = (1, 2, 3, 4)
+    p24a_rules = {
+        # Class 1: BARE non-ا/ى consonant
+        1: [
+            ([], [], [1], [(0, emit_lk["1"])]),               # before IS_MADD
+            # Before word-end اً/ىً (class 2 NOT followed by Arabic):
+            *([([], [], [2, c2], []) for c2 in ar_la_24a]),
+            ([], [], [2], [(0, emit_lk["1"])]),
+            ([], [], [3], [(0, emit_lk["1"])]),               # before SHADDA/SH_TAN
+            # Non-word-end after IS_MADD (bt=1 or 3, LA in ar_la_24a):
+            *([([b], [], [ca], [(0, emit_lk["1"])]) for b in (1, 3) for ca in ar_la_24a]),
+            # Word-end before [SP_WORD, DONE_WASL_A]:
+            ([], [], [5, 6], [(0, emit_lk["1"])]),
+        ],
+        # Class 2: BARE ا or ى (only silent plural ا after و, or trailing silent ا/ى after TAN_F!)
+        2: [
+            # If followed by Arabic -> not word-end, leave alone!
+            *([([], [], [ca], []) for ca in ar_la_24a]),
+            # Word-end after MADD_W / و -> plural silent alif (DONE_PLURAL_A + NOOP)!
+            ([3], [], [], [(0, lk_emit_pl_a)]),
+            ([2], [], [], [(0, lk_emit_pl_a)]),
+            # Word-end after TAN_F/SH_TAN -> trailing silent alif/maqsura!
+            ([4], [], [], [(0, emit_lk[""])]),
+        ],
+        # Class 3: SUKUN consonant at word-end before [SP_WORD, DONE_WASL_A] -> '1'!
+        3: [
+            ([], [], [5, 6], [(0, emit_lk["1"])]),
+        ],
+    }
+    # Note: in class 2, lk_emit_pl_a only maps bare ا, not bare ى (if ى after و at word end, it's already MADD_Y_MAQ!)
+    st_p24a = make_chain_fmt2_subtable(gmap, p24a_inp, p24a_bt, p24a_la, p24a_rules, list(p24a_inp.keys()))
+    add_ccmp(wrap_extension_lookup([st_p24a], flags=IGNORE_MARKS))
+
+    # 2.4b: Al-Diwan اً/ىً at word-end + التقاء الساكنين on IS_MADD & TANWEEN before [SP_WORD, DONE_WASL_A]
+    p24b_inp = {
+        T[TAG_TAN_F][alif_li]: 1,
+        T[TAG_TAN_F][ymaq_li]: 2,
+        MADD_A: 3,
+        MADD_Y_MAQ: 3,
+        MADD_Y: 3,
+        MADD_W: 4,
+    }
+    for li in range(36):
+        if li not in (alif_li, ymaq_li):
+            p24b_inp[T[TAG_TAN_F][li]] = 5
+        p24b_inp[T[TAG_TAN_DK][li]] = 5
+        p24b_inp[T[TAG_SH_TAN][li]] = 6
+
+    p24b_bt = {g: 1 for g in all_T_glyphs + madd_set + DONE + [DONE_WASL_A]}
+    p24b_la = {g: 1 for g in all_T_glyphs + madd_set + DONE}
+    p24b_la[DONE_PLURAL_A] = 2
+    p24b_la[SP_WORD] = 3
+    p24b_la[DONE_WASL_A] = 4
+    # Also trailing silent DONE[alif/ymaq] after TAN_F (dar+an+a before wasl!)
+    p24b_la[DONE[alif_li]] = 5
+    p24b_la[DONE[ymaq_li]] = 5
+
+    p24b_rules = {
+        # Class 1: Al-Diwan اً (only when preceded by Arabic & at word-end!)
+        1: [
+            ([1], [], [1], []),  # mid-word? skip
+            ([1], [], [3, 4], [(0, lk_emit_tana_1)]),  # before wasl -> 1!
+            ([1], [], [], [(0, lk_emit_tana_0)]),      # normal -> 0!
+        ],
+        # Class 2: Al-Diwan ىً
+        2: [
+            ([1], [], [1], []),
+            ([1], [], [3, 4], [(0, lk_emit_tany_1)]),
+            ([1], [], [], [(0, lk_emit_tany_0)]),
+        ],
+        # Class 3: MADD_A / MADD_Y_MAQ / MADD_Y at word end before [SP_WORD, DONE_WASL_A] -> drop!
+        3: [
+            ([], [], [3, 4], [(0, emit_lk[""])]),
+        ],
+        # Class 4: MADD_W at word end (or before DONE_PLURAL_A!) before [SP_WORD, DONE_WASL_A] -> drop!
+        4: [
+            ([], [], [3, 4], [(0, emit_lk[""])]),
+            ([], [], [2, 3, 4], [(0, emit_lk[""])]),
+        ],
+        # Class 5: TAN_F / TAN_DK at word end (or before trailing silent ا/ى!) before [SP_WORD, DONE_WASL_A] -> 11!
+        5: [
+            ([], [], [3, 4], [(0, emit_lk["11"])]),
+            ([], [], [5, 3, 4], [(0, emit_lk["11"])]),
+        ],
+        # Class 6: SH_TAN at word end (or before trailing silent ا/ى!) before [SP_WORD, DONE_WASL_A] -> 011!
+        6: [
+            ([], [], [3, 4], [(0, emit_lk["011"])]),
+            ([], [], [5, 3, 4], [(0, emit_lk["011"])]),
+        ],
+    }
+    st_p24b = make_chain_fmt2_subtable(gmap, p24b_inp, p24b_bt, p24b_la, p24b_rules, list(p24b_inp.keys()))
+    add_ccmp(wrap_extension_lookup([st_p24b], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.5: Saturation Rules (هاء الضمير + ميم الجمع + همزة آخر الشطر) & Default Emission!
+    # -----------------------------------------------------------------------
+    # 2.5a: Word-final هُ/هِ & plural مُ [IGNORE_MARKS]
+    #   - ه (DAMMA/KASRA) preceded by Arabic:
+    #       - Followed by Arabic -> mid-word, skip (normal '1')
+    #       - Followed by [SP_WORD, DONE_WASL_A] -> before wasl, normal '1' (skip)
+    #       - Followed by SP_WORD -> mid-line word-end! Emit `b1_ha` (Pass 2.6 saturates if prev bit == 1!)
+    #       - Else (hemistich end!) -> Emit `NOOP, HE_HA`!
+    #   - م (DAMMA) preceded by ه/ك/ت:
+    #       - Followed by Arabic -> mid-word, skip
+    #       - Followed by [SP_WORD, DONE_WASL_A] -> before wasl, skip
+    #       - Followed by SP_WORD -> mid-line plural mim! Emit `10` (`إشباع ميم الجمع`)!
+    p25a_inp = {
+        T[TAG_DAMMA][ha_li]: 1,
+        T[TAG_KASRA][ha_li]: 1,
+        T[TAG_DAMMA][mim_li]: 2,
+    }
+    hkt_lis = {LETTER_TO_IDX["ه"], LETTER_TO_IDX["ك"], LETTER_TO_IDX["ت"]}
+    p25a_bt = {}
+    for g, li in all_temp_to_li.items():
+        p25a_bt[g] = 2 if li in hkt_lis else 1
+    for li in range(36):
+        p25a_bt[DONE[li]] = 2 if li in hkt_lis else 1
+    for g in (DONE_WASL_A, DONE_PLURAL_A, DONE_TAN_ALIF, DONE_TAN_YMAQ):
+        p25a_bt[g] = 1
+
+    p25a_la = {g: 1 for g in all_temp_to_li}
+    for g in DONE + [DONE_PLURAL_A, DONE_TAN_ALIF, DONE_TAN_YMAQ]:
+        p25a_la[g] = 1
+    p25a_la[SP_WORD] = 2
+    p25a_la[DONE_WASL_A] = 3
+
+    p25a_rules = {
+        # هُ / هِ
+        1: [
+            ([], [], [1], []),                          # mid-word -> normal
+            ([], [], [2, 3], []),                       # before wasl -> normal '1'
+            ([1], [], [2], [(0, emit_lk["b1_ha"])]),    # mid-line after Arabic -> b1_ha
+            ([2], [], [2], [(0, emit_lk["b1_ha"])]),
+            ([1], [], [], [(0, emit_lk["he_ha"])]),     # hemistich-end after Arabic -> NOOP, HE_HA!
+            ([2], [], [], [(0, emit_lk["he_ha"])]),
+        ],
+        # مُ (plural mim)
+        2: [
+            ([], [], [1], []),                          # mid-word -> normal
+            ([], [], [2, 3], []),                       # before wasl -> normal '1'
+            ([2], [], [2], [(0, emit_lk["10"])]),       # mid-line after ه/ك/ت -> 10!
+        ],
+    }
+    st_p25a = make_chain_fmt2_subtable(gmap, p25a_inp, p25a_bt, p25a_la, p25a_rules, list(p25a_inp.keys()))
+    add_ccmp(wrap_extension_lookup([st_p25a], flags=IGNORE_MARKS))
+
+    # 2.5b: Default unconditional emission for ALL remaining non-DONE Arabic letters!
+    def_emit_map = {}
+    madda_li = LETTER_TO_IDX["آ"]
+    for ti in range(N_TAGS):
+        for li in range(36):
+            g = T[ti][li]
+            if li == madda_li:
+                def_emit_map[g] = [DONE[li], B1, B0]
+            elif ti == TAG_DAGGER:
+                def_emit_map[g] = [DONE[li], B1, B0]
+            elif ti == TAG_SH_TAN:
+                def_emit_map[g] = [DONE[li], B0, B1, B0]
+            elif ti == TAG_SHADDA:
+                def_emit_map[g] = [DONE[li], B0, B1]
+            elif ti in (TAG_TAN_F, TAG_TAN_DK):
+                def_emit_map[g] = [DONE[li], B1, B0]
+            elif ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA):
+                def_emit_map[g] = [DONE[li], B1]
+            else:  # TAG_BARE, TAG_SUKUN
+                def_emit_map[g] = [DONE[li], B0]
+    for g, li in [(MADD_A, alif_li), (MADD_Y_MAQ, ymaq_li), (MADD_W, waw_li), (MADD_Y, ya_li)]:
+        def_emit_map[g] = [DONE[li], B0]
+    add_ccmp(make_mult_lookup(def_emit_map, flags=IGNORE_MARKS))
+
+    # 2.5c: Restore ALL temporary Base glyphs back to Kitab's exact nominal glyphs A[0..35] & space!
+    restore_map = {DONE[li]: A[li] for li in range(36)}
+    restore_map[DONE_WASL_A] = A[alif_li]
+    restore_map[DONE_PLURAL_A] = A[alif_li]
+    restore_map[DONE_TAN_ALIF] = A[alif_li]
+    restore_map[DONE_TAN_YMAQ] = A[ymaq_li]
+    restore_map[SP_WORD] = sp_g
+    add_ccmp(make_single_lookup(restore_map, flags=0))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.6: Prosodic Bit-Stream Normalization [FLAG_PROSODY, MFS=0 (PROSODY_SET)]
+    #   1) Collapse consecutive SEP -> single SEP (so 3 spaces or '***' emits one SEP!)
+    #   2) Resolve B1_HA: preceded by B1 -> B1, B0; else -> B1!
+    #   3) Prepend Q[0] to the first bit of every hemistich!
+    #   4) Append HE to the last bit of every hemistich (+ hemistich-final ishba: B1 -> B1, B0, HE)!
+    # -----------------------------------------------------------------------
+    # 2.6a: Collapse duplicate SEP
+    lk_sep_blank = add_helper(make_single_lookup({SEP: BLANK}))
+    st_sep_dedup = make_chain_fmt2_subtable(
+        gmap, {SEP: 1}, {SEP: 1}, {},
+        {1: [([1], [], [], [(0, lk_sep_blank)])]},
+        [SEP]
+    )
+    add_ccmp(wrap_extension_lookup([st_sep_dedup], flags=FLAG_PROSODY, markFilterSet=0))
+
+    # 2.6b: Resolve B1_HA (إشباع هاء الضمير!)
+    lk_b1ha_10 = add_helper(make_mult_lookup({B1_HA: [B1, B0]}))
+    lk_b1ha_1 = add_helper(make_single_lookup({B1_HA: B1}))
+    st_b1ha = make_chain_fmt2_subtable(
+        gmap, {B1_HA: 1}, {B1: 1}, {},
+        {1: [([1], [], [], [(0, lk_b1ha_10)]), ([], [], [], [(0, lk_b1ha_1)])]},
+        [B1_HA]
+    )
+    add_ccmp(wrap_extension_lookup([st_b1ha], flags=FLAG_PROSODY, markFilterSet=0))
+
+    # 2.6c: Prepend Q[0] to the first bit (B0/B1/HE_HA) of each hemistich!
+    lk_prep_q0 = add_helper(make_mult_lookup({B0: [Q[0], B0], B1: [Q[0], B1], HE_HA: [Q[0], HE_HA]}))
+    st_prep_q0 = make_chain_fmt2_subtable(
+        gmap, {B0: 1, B1: 1, HE_HA: 1}, {B0: 1, B1: 1, Q[0]: 1}, {},
+        {1: [([1], [], [], []), ([], [], [], [(0, lk_prep_q0)])]},
+        [B0, B1, HE_HA]
+    )
+    add_ccmp(wrap_extension_lookup([st_prep_q0], flags=FLAG_PROSODY, markFilterSet=0))
+
+    # 2.6d: Append HE to the last bit of each hemistich (+ ishba B1 -> B1, B0, HE)!
+    lk_end_he = add_helper(make_mult_lookup({B0: [B0, HE], B1: [B1, B0, HE]}))
+    st_end_he = make_chain_fmt2_subtable(
+        gmap, {B0: 1, B1: 1}, {}, {B0: 1, B1: 1, HE_HA: 1},
+        {1: [([], [], [1], []), ([], [], [], [(0, lk_end_he)])]},
+        [B0, B1]
+    )
+    add_ccmp(wrap_extension_lookup([st_end_he], flags=FLAG_PROSODY, markFilterSet=0))
+
+    # 2.6e: Shift HE / HE_HA PAST any trailing user diacritics (e.g., [HE, uni0650] -> [BLANK, uni0650, HE],
+    #   or [HE, uni0651, uni0650] -> [BLANK, uni0651, uni0650, HE])!
+    #   Uses FLAG_MFS_ONLY (0x0010) + MFS=5 (HE_SHIFT_SET = {HE, HE_HA} + user marks), keeping Base glyphs visible
+    #   so it ONLY crosses marks belonging to the SAME final base letter!
+    #   This guarantees the final letter's haraka attaches to the letter via GPOS and NEVER jumps onto the badge!
+    lk_he_to_blank = add_helper(make_single_lookup({HE: BLANK, HE_HA: BLANK}))
+    lk_um_append_he = add_helper(make_mult_lookup({m: [m, HE] for m in user_mark_glyphs}))
+    lk_um_append_heha = add_helper(make_mult_lookup({m: [m, HE_HA] for m in user_mark_glyphs}))
+    he_sh_inp = {HE: 1, HE_HA: 2}
+    for m in user_mark_glyphs:
+        he_sh_inp[m] = 3
+    st_he_shift = make_chain_fmt2_subtable(
+        gmap, he_sh_inp, {}, {},
+        {
+            # HE followed by 2 user marks (e.g. shadda + vowel) or 1 user mark:
+            1: [
+                ([], [3, 3], [], [(2, lk_um_append_he), (0, lk_he_to_blank)]),
+                ([], [3], [], [(1, lk_um_append_he), (0, lk_he_to_blank)]),
+            ],
+            # HE_HA followed by 2 user marks or 1 user mark:
+            2: [
+                ([], [3, 3], [], [(2, lk_um_append_heha), (0, lk_he_to_blank)]),
+                ([], [3], [], [(1, lk_um_append_heha), (0, lk_he_to_blank)]),
+            ],
+        },
+        [HE, HE_HA]
+    )
+    add_ccmp(wrap_extension_lookup([st_he_shift], flags=FLAG_MFS_ONLY, markFilterSet=5))
+
+    # 2.6f: Also shift HE past any trailing silent letter (e.g. silent ى in نَدًى, silent ا in دَارًا or قَالُوا!)
+    #   Uses FLAG_MFS_ONLY (0x0010) + MFS=6 (HE_SILENT_SET = {HE, NOOP}), keeping Base glyphs visible:
+    #   [HE, A[alif]/A[ymaq], NOOP] -> [BLANK, A[alif]/A[ymaq], NOOP, HE]!
+    lk_noop_append_he = add_helper(make_mult_lookup({NOOP: [NOOP, HE]}))
+    he_sil_inp = {HE: 1, A[alif_li]: 2, A[ymaq_li]: 2, NOOP: 3}
+    st_he_sil = make_chain_fmt2_subtable(
+        gmap, he_sil_inp, {}, {},
+        {1: [([], [2, 3], [], [(2, lk_noop_append_he), (0, lk_he_to_blank)])]},
+        [HE]
+    )
+    add_ccmp(wrap_extension_lookup([st_he_sil], flags=FLAG_MFS_ONLY, markFilterSet=6))
+
+    # -----------------------------------------------------------------------
+    # PASS 3: Execute the 342-State Hopcroft Multi-Meter DFA in ONE Single Pass!
+    #   [FLAG_PROSODY (0x0016), MFS=0 (PROSODY_SET)]
+    # -----------------------------------------------------------------------
+    # Create SingleSubst helpers to map {B0, B1} -> Q[target_state] (only for reachable targets!)
+    to_q_lk = {}
+    for target_s in range(n_states):
+        to_q_lk[target_s] = add_helper(make_single_lookup({B0: Q[target_s], B1: Q[target_s]}))
+
+    dfa_inp = {B0: 1, B1: 2}
+    dfa_bt = {Q[s]: s + 1 for s in range(n_states)}
+    dfa_buckets = {1: [], 2: []}
+    for s in range(n_states):
+        nxt0, nxt1 = dfa.transitions[s]
+        dfa_buckets[1].append(([s + 1], [], [], [(0, to_q_lk[nxt0])]))
+        dfa_buckets[2].append(([s + 1], [], [], [(0, to_q_lk[nxt1])]))
+
+    st_dfa = build_chunked_chain_subtables(gmap, dfa_inp, dfa_bt, {}, dfa_buckets)
+    add_ccmp(wrap_extension_lookup(st_dfa, flags=FLAG_PROSODY, markFilterSet=0))
+    print(f"   Pass 3  (342-state DFA): {n_states * 2} transitions -> {len(st_dfa)} subtables")
+
+    # -----------------------------------------------------------------------
+    # PASS 3b: Terminal Evaluation at HE and HE_HA [FLAG_PROSODY, MFS=0]
+    #   Maps HE / HE_HA -> SUB[sid] | RES_SHORT | RES_BRK!
+    # -----------------------------------------------------------------------
+    term_target_lks = {}
+    def get_term_lk(target_g: str) -> int:
+        if target_g not in term_target_lks:
+            term_target_lks[target_g] = add_helper(make_single_lookup({HE: target_g, HE_HA: target_g}))
+        return term_target_lks[target_g]
+
+    term_inp = {HE: 1, HE_HA: 2}
+    term_buckets = {1: [], 2: []}
+    for s in range(n_states):
+        # 1) Normal HE
+        subs = dfa.accept_sets[s]
+        if subs:
+            tgt = SUB[dfa.subset_to_id[subs]]
+        elif s != dfa.dead_state and min_depths[s] < 8:
+            tgt = RES_SHORT
+        else:
+            tgt = RES_BRK
+        term_buckets[1].append(([s + 1], [], [], [(0, get_term_lk(tgt))]))
+
+        # 2) Hemistich-final vocalized هُ/هِ (HE_HA): try saturated '10' first, else pausal '0'!
+        s10 = dfa.transitions[dfa.transitions[s][1]][0]
+        s0 = dfa.transitions[s][0]
+        if dfa.accept_sets[s10]:
+            tgt_ha = SUB[dfa.subset_to_id[dfa.accept_sets[s10]]]
+        elif dfa.accept_sets[s0]:
+            tgt_ha = SUB[dfa.subset_to_id[dfa.accept_sets[s0]]]
+        elif s10 != dfa.dead_state and min_depths[s] < 6:
+            tgt_ha = RES_SHORT
+        else:
+            tgt_ha = RES_BRK
+        term_buckets[2].append(([s + 1], [], [], [(0, get_term_lk(tgt_ha))]))
+
+    st_term = build_chunked_chain_subtables(gmap, term_inp, dfa_bt, {}, term_buckets)
+    add_ccmp(wrap_extension_lookup(st_term, flags=FLAG_PROSODY, markFilterSet=0))
+
+    # -----------------------------------------------------------------------
+    # PASS 4: Full Two-Hemistich Compatibility Resolution [FLAG_PROSODY, MFS=1 (RESULT_SET)]
+    #   Sees ONLY `[res_sadr] [SEP] [res_ajuz]`!
+    # -----------------------------------------------------------------------
+    res_to_m_lk = {}
+    for mi in range(len(METERS_LIST)):
+        res_to_m_lk[mi] = add_helper(make_single_lookup({SUB[sid]: RES_M[mi] for sid in range(1, n_subsets + 1)}))
+    lk_sub_to_hide = add_helper(make_single_lookup({SUB[sid]: RES_HIDE for sid in range(1, n_subsets + 1)}))
+    lk_sub_to_brk = add_helper(make_single_lookup({SUB[sid]: RES_BRK for sid in range(1, n_subsets + 1)}))
+
+    p4_inp = {SUB[sid]: sid for sid in range(1, n_subsets + 1)}
+    c_sep = n_subsets + 1
+    p4_inp[SEP] = c_sep
+
+    p4_buckets = defaultdict(list)
+    n_compat = n_mismatch = 0
+    for sid_a in range(1, n_subsets + 1):
+        subs_a = dfa.subset_list[sid_a - 1]
+        best_a = METER_TO_IDX[dfa.best_single_meter(subs_a)]
+        for sid_b in range(1, n_subsets + 1):
+            subs_b = dfa.subset_list[sid_b - 1]
+            best_b = METER_TO_IDX[dfa.best_single_meter(subs_b)]
+            common = subs_a & subs_b
+            if common:
+                # Compatible full verse! Hide redundant sadr badge, show resolved meter on ajuz!
+                m_common = METER_TO_IDX[dfa.best_single_meter(common)]
+                p4_buckets[sid_a].append(([], [c_sep, sid_b], [], [(2, res_to_m_lk[m_common]), (0, lk_sub_to_hide)]))
+                n_compat += 1
+            else:
+                # Incompatible pair (e.g. kamil_tam vs kamil_majzu, or basit_tam vs sari)!
+                # Determine which half is more likely the broken shortened half:
+                a_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in subs_a)
+                b_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in subs_b)
+                a_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in subs_a)
+                b_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in subs_b)
+                if (a_has_majzu and not a_has_tam and b_has_tam) or (avg_lens[sid_a] + 2.0 <= avg_lens[sid_b]):
+                    # Sadr is the broken shortened half!
+                    p4_buckets[sid_a].append(([], [c_sep, sid_b], [], [(2, res_to_m_lk[best_b]), (0, lk_sub_to_brk)]))
+                else:
+                    # Ajuz is the broken/mismatched half!
+                    p4_buckets[sid_a].append(([], [c_sep, sid_b], [], [(2, lk_sub_to_brk), (0, res_to_m_lk[best_a])]))
+                n_mismatch += 1
+
+    st_p4 = build_chunked_chain_subtables(gmap, p4_inp, {}, {}, p4_buckets)
+    add_ccmp(wrap_extension_lookup(st_p4, flags=FLAG_PROSODY, markFilterSet=1))
+    print(f"   Pass 4  (2-Hemi Compat): {n_compat} compat + {n_mismatch} mismatch pairs -> {len(st_p4)} subtables")
+
+    # 4b: Resolve any remaining single-hemistich SUB[sid] -> RES_M[best] and RES_SHORT -> RES_HIDE
+    single_res_map = {SUB[sid]: RES_M[METER_TO_IDX[dfa.best_single_meter(dfa.subset_list[sid - 1])]] for sid in range(1, n_subsets + 1)}
+    single_res_map[RES_SHORT] = RES_HIDE
+    add_ccmp(make_single_lookup(single_res_map, flags=0))
+
+    # -----------------------------------------------------------------------
+    # PASS 5: Backward Error Propagation [ReverseChainSingleSubst Type 8, FLAG_PROSODY, MFS=2 (PROP_SET)]
+    #   Turns EVERY Q[*] and NOOP in a broken hemistich into ERR_FLAG, stopping cleanly at SEP / RES_M / RES_HIDE!
+    # -----------------------------------------------------------------------
+    prop_map = {g: ERR_FLAG for g in Q + [NOOP]}
+    add_ccmp(make_rev8_lookup(gmap, prop_map, [RES_BRK, ERR_FLAG], flags=FLAG_PROSODY, mfs=2))
+
+    # -----------------------------------------------------------------------
+    # PASS 6: Cleanup all remaining invisible DFA/control marks -> BLANK (except ERR_FLAG, RES_BRK, RES_M!)
+    # -----------------------------------------------------------------------
+    clean_marks_map = {g: BLANK for g in Q + [NOOP, SEP, RES_HIDE, B0, B1, B1_HA, HE, HE_HA]}
+    add_ccmp(make_single_lookup(clean_marks_map, flags=0))
+
+    # -----------------------------------------------------------------------
+    # Prepend our ccmp pipeline BEFORE Kitab's L01!
+    # -----------------------------------------------------------------------
+    gsub = font["GSUB"].table
+    shift = len(lookups)
+    shift_gsub_lookups(gsub, shift)
+    gsub.LookupList.Lookup = lookups + gsub.LookupList.Lookup
+
+    # -----------------------------------------------------------------------
+    # Append POST-RLIG visual lookups (in `calt` + `ss01` / `ss02` / `ss03`)!
+    # -----------------------------------------------------------------------
+    # Post 1: Deduplicate consecutive ERR_FLAG on the same base glyph (flags=0x0010, MFS=3 ERR_SET)
+    #   Note: FLAG_MFS_ONLY (0x0010) keeps Base glyphs visible, so [ERR_FLAG] followed by ERR_FLAG
+    #   only matches when BOTH are attached to the SAME base glyph!
+    lk_err_to_blank = len(gsub.LookupList.Lookup)
+    gsub.LookupList.Lookup.append(make_single_lookup({ERR_FLAG: BLANK}))
+
+    calt_dedup_idx = len(gsub.LookupList.Lookup)
+    st_dedup = make_chain_fmt2_subtable(
+        gmap, {ERR_FLAG: 1}, {ERR_FLAG: 1}, {},
+        {1: [([1], [], [], [(0, lk_err_to_blank)])]},
+        [ERR_FLAG]
+    )
+    gsub.LookupList.Lookup.append(wrap_extension_lookup([st_dedup], flags=FLAG_MFS_ONLY, markFilterSet=3))
+
+    # Post 2: Width-matched red wavy underline substitution on ERR_FLAG!
+    # Pick the smallest bucket >= glyph advanceWidth so wide final letters (e.g. ب/ت/س) leave zero gaps!
+    bt_bucket = {}
+    for gn in orig_kitab_base_glyphs:
+        aw = hmtx[gn][0]
+        target_w = max(aw, WAVE_WIDTHS[0])
+        best_w = next((w for w in WAVE_WIDTHS if w >= target_w), WAVE_WIDTHS[-1])
+        bt_bucket[gn] = WAVE_WIDTHS.index(best_w) + 1
+
+    wave_lk_idxs = []
+    for w in WAVE_WIDTHS:
+        wave_lk_idxs.append(len(gsub.LookupList.Lookup))
+        gsub.LookupList.Lookup.append(make_single_lookup({ERR_FLAG: WAVE_G[w]}))
+
+    calt_wave_idx = len(gsub.LookupList.Lookup)
+    wave_rules = {1: [([i + 1], [], [], [(0, wave_lk_idxs[i])]) for i in range(len(WAVE_WIDTHS))]}
+    st_wave = make_chain_fmt2_subtable(gmap, {ERR_FLAG: 1}, bt_bucket, {}, wave_rules, [ERR_FLAG])
+    gsub.LookupList.Lookup.append(wrap_extension_lookup([st_wave], flags=FLAG_MFS_ONLY, markFilterSet=3))
+
+    # Fallback: any unmatched ERR_FLAG -> BLANK
+    calt_err_fallback_idx = len(gsub.LookupList.Lookup)
+    gsub.LookupList.Lookup.append(make_single_lookup({ERR_FLAG: BLANK}))
+
+    # Post 3: Replace RES_M[*] -> BADGE_M[*] and RES_BRK -> pk_badge_broken!
+    badge_map = {RES_M[mi]: BADGE_M[METERS_LIST[mi]] for mi in range(len(METERS_LIST))}
+    badge_map[RES_BRK] = "pk_badge_broken"
+    calt_badge_idx = len(gsub.LookupList.Lookup)
+    gsub.LookupList.Lookup.append(make_single_lookup(badge_map))
+
+    # Stylistic sets (appended AFTER calt!):
+    # ss01: Underline only (hide ALL badges, keep red wavy underline!)
+    ss01_idx = len(gsub.LookupList.Lookup)
+    gsub.LookupList.Lookup.append(make_single_lookup({g: BLANK for g in list(BADGE_M.values()) + ["pk_badge_broken"]}))
+
+    # ss02: Writer alert mode (hide valid meter badges, keep red wavy underline + 'مكسور' badge on broken!)
+    ss02_idx = len(gsub.LookupList.Lookup)
+    gsub.LookupList.Lookup.append(make_single_lookup({g: BLANK for g in BADGE_M.values()}))
+
+    # ss03: Raw Kitab mode (hide ALL badges AND ALL red wavy underlines!)
+    ss03_idx = len(gsub.LookupList.Lookup)
+    gsub.LookupList.Lookup.append(make_single_lookup({g: BLANK for g in list(BADGE_M.values()) + ["pk_badge_broken"] + list(WAVE_G.values())}))
+
+    # Wire features!
+    post_calt = [calt_dedup_idx, calt_wave_idx, calt_err_fallback_idx, calt_badge_idx]
+    for fr in gsub.FeatureList.FeatureRecord:
+        if fr.FeatureTag == "ccmp":
+            fr.Feature.LookupListIndex = ccmp_main + list(fr.Feature.LookupListIndex)
+        elif fr.FeatureTag == "calt":
+            fr.Feature.LookupListIndex = list(fr.Feature.LookupListIndex) + post_calt
+
+    # Add ss01, ss02, ss03 features to FeatureList and every Script/LangSys!
+    def add_feature(tag: str, lk_indices: list[int]):
+        feat = ot.Feature()
+        feat.FeatureParams = None
+        feat.LookupListIndex = list(lk_indices)
+        feat.LookupCount = len(lk_indices)
+        frec = ot.FeatureRecord()
+        frec.FeatureTag = tag
+        frec.Feature = feat
+        f_idx = len(gsub.FeatureList.FeatureRecord)
+        gsub.FeatureList.FeatureRecord.append(frec)
+        gsub.FeatureList.FeatureCount = len(gsub.FeatureList.FeatureRecord)
+        for srec in gsub.ScriptList.ScriptRecord:
+            sc = srec.Script
+            if sc.DefaultLangSys:
+                sc.DefaultLangSys.FeatureIndex.append(f_idx)
+                sc.DefaultLangSys.FeatureCount = len(sc.DefaultLangSys.FeatureIndex)
+            for lrec in sc.LangSysRecord:
+                lrec.LangSys.FeatureIndex.append(f_idx)
+                lrec.LangSys.FeatureCount = len(lrec.LangSys.FeatureIndex)
+
+    add_feature("ss01", [ss01_idx])
+    add_feature("ss02", [ss02_idx])
+    add_feature("ss03", [ss03_idx])
+
+    # Update font metadata
+    update_name_table(font, "Poetry Kitab", "Poetry Kitab Regular", "PoetryKitab-Regular", "1.000")
+
+    # Save TTF & WOFF2!
+    dist_dir = ROOT / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    ttf_path = dist_dir / "PoetryKitab.ttf"
+    woff2_path = dist_dir / "PoetryKitab.woff2"
+
+    font.save(str(ttf_path))
+    font_w2 = TTFont(str(ttf_path))
+    font_w2.flavor = "woff2"
+    font_w2.save(str(woff2_path))
+
+    elapsed = time.time() - t0
+    stats = {
+        "ttf_bytes": ttf_path.stat().st_size,
+        "woff2_bytes": woff2_path.stat().st_size,
+        "total_glyphs": len(font.getGlyphOrder()),
+        "dfa_states": n_states,
+        "accept_subsets": n_subsets,
+        "total_gsub_lookups": len(gsub.LookupList.Lookup),
+        "build_seconds": round(elapsed, 2),
+    }
+    (dist_dir / "build_stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    print(f"\nCompiled PoetryKitab in {elapsed:.1f}s:")
+    print(f"  TTF:    {ttf_path} ({stats['ttf_bytes']/1024:.1f} KB)")
+    print(f"  WOFF2:  {woff2_path} ({stats['woff2_bytes']/1024:.1f} KB)")
+    print(f"  Glyphs: {stats['total_glyphs']:,} | GSUB Lookups: {stats['total_gsub_lookups']}")
+
+
+if __name__ == "__main__":
+    compile_poetry_font()

@@ -1,0 +1,9 @@
+{
+  "ttf_bytes": 369436,
+  "woff2_bytes": 133976,
+  "total_glyphs": 2410,
+  "dfa_states": 342,
+  "accept_subsets": 40,
+  "total_gsub_lookups": 582,
+  "build_seconds": 4.11
+}

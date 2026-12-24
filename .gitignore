@@ -1,0 +1,12 @@
+.venv/
+node_modules/
+build/
+.wrangler/
+__pycache__/
+*.pyc
+data/
+dist/proto_test*
+dist/preview_*
+video/work/
+video/node_modules/
+.DS_Store
