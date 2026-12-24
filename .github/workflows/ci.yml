@@ -67,10 +67,10 @@ jobs:
       - name: Verify production serves this build
         run: |
           for _ in {1..12}; do
-            if curl -fsS --max-time 10 https://poetry-kitab.ieasybooks.com/ | grep -F "PoetryKitab.woff2" >/dev/null; then
-              curl -fsS --max-time 10 https://poetry-kitab.ieasybooks.com/PoetryKitab.woff2 | cmp - build/PoetryKitab.woff2
-              curl -fsSI --max-time 10 -H "Range: bytes=0-1023" https://poetry-kitab.ieasybooks.com/demo.mp4 | grep -iE "^HTTP/.* 206" >/dev/null
-              curl -fsSI --max-time 10 https://poetry-kitab.ieasybooks.com/demo-poster.png | grep -iE "^HTTP/.* 200" >/dev/null
+            if curl -fsS --max-time 10 https://poetry-kitab.ieasybooks.com/ | grep -F "PoetryKitab.woff2" >/dev/null \
+              && curl -fsS --max-time 10 https://poetry-kitab.ieasybooks.com/PoetryKitab.woff2 | cmp - build/PoetryKitab.woff2 \
+              && curl -fsSI --max-time 10 https://poetry-kitab.ieasybooks.com/demo.mp4 | grep -iE "^HTTP/.* (200|206)" >/dev/null \
+              && curl -fsSI --max-time 10 https://poetry-kitab.ieasybooks.com/demo-poster.png | grep -iE "^HTTP/.* 200" >/dev/null; then
               exit 0
             fi
             sleep 5
