@@ -2,14 +2,16 @@
 """Prepare stratified poem-level dev/test splits from shawared + realistic broken-verse suite."""
 import glob
 import json
+import os
 import random
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path("/home/alifadel/repositories/poetry-kitab")
+ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
-DATA.mkdir(parents=True, exist_ok=True)
+# Poem corpus: https://github.com/ieasybooks/shawared (default: cloned next to this repository)
+SHAWARED_DIR = Path(os.environ.get("SHAWARED_DIR", ROOT.parent / "shawared"))
 
 ARABIC_LETTERS = "ابتثجحخدذرزسشصضطظعغفقكلمنهوىيءآأؤإئة"
 AR_SET = set(ARABIC_LETTERS)
@@ -39,8 +41,14 @@ METER_EN_TO_AR = {
 
 
 def load_shawared():
+    files = sorted(glob.glob(str(SHAWARED_DIR / "content/poems/*/poem.json")))
+    if not files:
+        raise SystemExit(
+            f"No poems found in {SHAWARED_DIR}.\n"
+            "Clone https://github.com/ieasybooks/shawared next to this repository, or set SHAWARED_DIR."
+        )
     poems = []
-    for f in sorted(glob.glob("/home/alifadel/repositories/shawared/content/poems/*/poem.json")):
+    for f in files:
         d = json.load(open(f, encoding="utf-8"))
         meter = d.get("meter")
         if meter not in METER_EN_TO_AR:
@@ -225,6 +233,7 @@ def corrupt_hemistich(hemi: str, rng: random.Random, vocab_words: list, mode: st
 def main():
     rng = random.Random(42)
     poems = load_shawared()
+    DATA.mkdir(parents=True, exist_ok=True)
     by_meter = defaultdict(list)
     for p in poems:
         by_meter[p["meter"]].append(p)

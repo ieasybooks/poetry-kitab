@@ -6,7 +6,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-WEB_DIR = Path("/home/alifadel/repositories/poetry-kitab/web")
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8001
 
 
