@@ -856,7 +856,8 @@ def compile_poetry_font():
         add_exact_word_rule(w, _ana_acts, require_midline=True)
 
     # 2.1e: الذي / التي / الذين / اللاتي / اللائي / اللواتي (+ prefixes!)
-    for w in SINGLE_LAM_REL:
+    # Longest first: the guards of الذي would otherwise block الذين (and set order changes per run)
+    for w in sorted(SINGLE_LAM_REL, key=lambda w: (-len(w), w)):
         def _rel_acts(combo, w=w):
             if w.startswith("لل"):
                 # لِ (1) + ل (01) -> rest handled by normal rules!
