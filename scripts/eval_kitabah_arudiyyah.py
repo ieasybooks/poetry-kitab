@@ -47,6 +47,7 @@ BOOK_RULES = [
     ]),
     ("التنوين نون ساكنة", f"{ATIQ} ص ١٤", [
         ("جَبَلٌ", "جَبَلُن"), ("شَجَرٍ", "شَجَرِن"), ("أَسَدًا", "أَسَدَن"), ("فَتًى", "فَتَن"), ("لَهْوٍ", "لَهوِن"),
+        ("سِوًى", "سِوَن"), ("هَوًى", "هَوَن"), ("قُوًى", "قُوَن"), ("دَلْوًا", "دَلوَن"),
     ]),
     ("ألف تنطق ولا تكتب", f"{ATIQ} ص ١٤", [
         ("هَذَا", "هَاذَا"), ("هَذَانِ", "هَاذَانِ"), ("هَذَيْنِ", "هَاذَينِ"), ("هَؤُلَاءِ", "هَاؤُلَاءِ"),
@@ -110,6 +111,9 @@ BOOK_RULES = [
         ("بِٱلنَّهْرِ", "بِننَهرِ"), ("وَبِٱلنَّهْرِ", "وَبِننَهرِ"), ("لِلنَّهْرِ", "لِننَهرِ"), ("لَلنَّهْرُ", "لَننَهرُ"),
         ("وَٱللَّيْلِ", "وَللَيلِ"), ("وَٱلَّذِي", "وَللَذِي"), ("وَبِٱلَّذِي", "وَبِللَذِي"), ("وَٱللَّاتِي", "وَللَاتِي"),
     ]),
+    ("أل آخر الشطر في البيت المدور", "ميزان الذهب، الهاشمي (المدور)", [
+        ("أَدِيمَ ٱلْ", "أَدِيمَ ل"), ("إِنَّ ٱلْ", "إِننَ ل"), ("مِنْهُ ٱلْ", "مِنهُ ل"), ("فِي ٱلْ", "فِ ل"),
+    ]),
     ("أل قبل همزة الوصل: تكسر اللام", "شرح المفصل لابن يعيش ٥/ ٢٩٣", [
         ("وَٱلِٱسْمُ", "وَلِسمُ"), ("بِٱلِٱسْمِ", "بِلِسمِ"), ("كَتَبَ ٱلِٱسْمَ", "كَتَبَ لِسمَ"),
         ("وَٱلِٱبْنُ", "وَلِبنُ"), ("وَٱلِٱنْطِلَاقُ", "وَلِنطِلَاقُ"), ("وَٱلِٱسْتِغْفَارُ", "وَلِستِغفَارُ"),
@@ -125,6 +129,30 @@ BOOK_RULES = [
     ("الواو والياء بعد الفتح تتحركان قبل الساكن", "تمهيد القواعد ٩/ ٤٦٦٨؛ شرح المفصل ٥/ ٢٩٣", [
         ("لَوْ ٱسْتَطَعْنَا", "لَوِ ستَطَعنَا"), ("وَٱشْتَرَوْا ٱلضَّلَالَةَ", "وَشتَرَوُ ضضَلَالَةَ"),
         ("رَمَوْا ٱلْقَوْمَ", "رَمَوُ لقَومَ"), ("ٱخْشَيْ ٱللَّهَ", "خشَيِ للَاهَ"),
+    ]),
+]
+
+# The last word of a half: (as typed, every way it may be read). A last letter without a mark may have lost its vowel.
+MULHAQ = "الكناش ١/ ٢١٨؛ شرح المفصل لابن يعيش ٢/ ٢٠٦-٢٠٧"
+MUDAWWAR = "أهدى سبيل، محمود مصطفى ص ٨٧؛ العمدة ١/ ١٧٧"
+END_OF_HALF = [
+    ("آخر الشطر: حرف بلا حركة", f"{ATIQ} ص ١٤٢-١٤٣", [
+        ("ٱلْأَسَدِ", ["لأَسَدِي"]), ("ٱلْأَسَد", ["لأَسَد", "لأَسَدِي"]), ("مَالَهُ", ["مَالَهُو", "مَالَه"]),
+    ]),
+    ("آخر الشطر: واو أو ياء قبلها ساكن كالصحيح", MULHAQ, [
+        ("دَلْوِ", ["دَلوِي"]), ("ٱلسَّهْو", ["سسَهو", "سسَهوِي"]), ("ظَبْي", ["ظَبي", "ظَبيِي"]), ("هَوَاي", ["هَوَاي", "هَوَايَا"]),
+        ("ٱلسَّهو", ["سسَهُو", "سسَهو", "سسَهوِي"]), ("ٱلوَحي", ["لوَحِي", "لوَحي", "لوَحيِي"]), ("يَدي", ["يَدِي", "يَدي", "يَديِي"]),
+    ]),
+    ("آخر الشطر داخل الكلمة: وا (المدور)", MUDAWWAR, [
+        ("ٱلْهَوا", ["لهَوَا", "لهَو"]), ("ٱلطِّوا", ["ططِوَا", "ططِو"]), ("كَٱلْعَوا", ["كَلعَوَا", "كَلعَو"]), ("ٱلْوا", ["لوَا"]), ("لِلْوا", ["لِلوَا"]),
+        ("ٱلسَّلوا", ["سسَلوَا", "سسَلُو"]), ("سِوا", ["سِوَا"]), ("أَنْوا", ["أَنوَا"]),
+        ("كَانوا", ["كَانُو"]), ("قَالُوا", ["قَالُو"]), ("كَتَبُوا", ["كَتَبُو"]), ("رَمَوْا", ["رَمَو"]),
+    ]),
+    ("آخر الشطر داخل الكلمة: أل وهمزة الوصل (المدور)", MUDAWWAR, [
+        ("بِٱلْ", ["بِل"]), ("وَٱلْ", ["وَل"]), ("ٱلدْ", ["د"]), ("ٱنْ", ["ن"]), ("بِٱل", ["بِل", "بِلِي"]), ("ٱلد", ["د", "دَا"]), ("ٱِس", ["س", "سِي"]),
+    ]),
+    ("آخر الشطر: واو أو ياء مد", MULHAQ, [
+        ("يَدْعُو", ["يَدعُو"]), ("قَلْبِي", ["قَلبِي"]), ("ٱلْقَاضِي", ["لقَاضِي"]), ("ٱلَّذي", ["للَذِي"]), ("هَذي", ["هَاذِي"]),
     ]),
 ]
 
@@ -189,13 +217,21 @@ class BeatReader:
                     return True
         return False
 
-    def line(self, text: str) -> str:
+    def glyphs(self, text: str) -> list[str]:
         buf = hb.Buffer()
         buf.add_str(text)
         buf.guess_segment_properties()
         hb.shape(self.hb_font, buf)
-        names = [self.order[i.codepoint] for i in reversed(buf.glyph_infos)]
-        return "".join({"pk_b0": "0", "pk_b1": "1"}.get(n, "") for n in names)
+        return [self.order[i.codepoint] for i in reversed(buf.glyph_infos)]
+
+    def line(self, text: str) -> str:
+        return "".join({"pk_b0": "0", "pk_b1": "1"}.get(n, "") for n in self.glyphs(text))
+
+    def half(self, text: str) -> set[str]:
+        """Every way the font may read a whole half: its last letter can be open."""
+        names, beats = self.glyphs(text), self.line(text)
+        ends = ("10", "0") if "pk_he_ha" in names else ("10", "010", "00") if "pk_he_wy" in names else ("10", "010") if "pk_he_wa" in names else ("",)
+        return {beats + end for end in ends}
 
     def inside(self, text: str) -> str:
         beats = self.line(f"{FRAME} {text} {FRAME}")
@@ -271,6 +307,14 @@ def main():
 
     print("PART 1: RULES AND EXAMPLES FROM THE BOOKS")
     part1 = [report(rule, cases) for rule, _, cases in BOOK_RULES]
+    for rule, _, cases in END_OF_HALF:
+        wrong = []
+        for typed, readings in cases:
+            typed, want = typed.replace("ٱ", "ا"), {FRAME_BEATS + kitabah_to_bits(k) for k in readings}
+            if (got := reader.half(f"{FRAME} {typed}")) != want:
+                wrong.append(f"             {typed}  should be {sorted(want)}, font reads {sorted(got)}")
+        print(f"  {len(cases) - len(wrong):4d}/{len(cases):<4d} {rule}", *wrong[: args.show], sep="\n" if wrong else "")
+        part1.append((len(cases) - len(wrong), len(cases)))
     print("\nPART 2: MADE-UP WORDS")
     rng = random.Random(args.seed)
     part2 = [report(shape.replace("ٱ", "ا"), list(dict.fromkeys(cases))) for shape, cases in made_up_cases(rng, args.per_pattern)]

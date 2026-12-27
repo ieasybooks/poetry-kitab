@@ -23,6 +23,8 @@ AR_SET = set(ARABIC_LETTERS)
 SUN_LETTERS = set("تثدذرزسشصضطظلن")
 MOON_LETTERS = AR_SET - SUN_LETTERS
 
+LONG_VOWEL_LETTERS = set("اوىيآ")
+
 VOWELS = {"\u064e", "\u064f", "\u0650"}  # fatha, damma, kasra
 TANWEEN = {"\u064b", "\u064c", "\u064d"}  # fathatan, dammatan, kasratan
 SHADDA = "\u0651"
@@ -54,14 +56,13 @@ METER_EN_TO_AR = {
 # Each sub-meter name is "<meter>" or "<meter>_tam" / "<meter>_majzu".
 SUBMETER_PRIORITY = [
     "tawil",
-    "tawil_sahih",
-    "tawil_maqsur",
     "basit_tam",
     "basit_majzu",
     "rajaz_tam",
     "sari",
     "kamil_tam",
     "rajaz_majzu",
+    "mujtath",  # before the short al-Kamil: the same beats come from a good zihaf here
     "kamil_majzu",
     "hazaj",
     "wafir_tam",
@@ -76,36 +77,69 @@ SUBMETER_PRIORITY = [
     "madid",
     "mutadarik_tam",
     "mutadarik_majzu",
-    "mujtath",
     "muqtadab",
     "muqtadab_mash",
+    "munsarih_manhuk",
     "mudari",
 ]
 
 
-# Endings an ajuz may take besides the sadr's own. The sadr of al-Tawil ends in مفاعلن, and the ajuz may
-# then end in مفاعيلن. A sadr ending in مفاعيلن needs an ajuz that ends the same way (التصريع).
-# مفاعيلْ is also what مفاعيلن looks like when its last vowel is not typed, so it is never flagged.
-AJUZ_ALSO_ALLOWS = {
-    "tawil": {"tawil_sahih", "tawil_maqsur"},
-    "tawil_sahih": {"tawil_maqsur"},
-    "tawil_maqsur": {"tawil", "tawil_sahih"},
+# A sub-meter is written "<form>:<ending>", e.g. "basit_tam:makhbun".
+# For each form: the endings its arud may take, and the adrub each of them goes with (ميزان الذهب، الهاشمي).
+# Besides these, both halves may always end the same way (التصريع), whatever the ending is.
+AARID = {
+    "tawil": {"maqbud": "maqbud sahih mahdhuf maqsur"},
+    "madid": {"mahdhuf": "maqsur mahdhuf abtar", "makhbun": "makhbun abtar"},
+    "basit_tam": {"makhbun": "makhbun maqtu"},
+    "basit_majzu": {"sahih": "sahih mudhayyal maqtu", "maqtu": "maqtu sahih"},
+    "kamil_tam": {"sahih": "sahih maqtu mudmar", "ahadhdh": "ahadhdh mudmar"},
+    "kamil_majzu": {"sahih": "sahih muraffal mudhayyal maqtu"},
+    "hazaj": {"sahih": "sahih mahdhuf maqsur"},
+    "rajaz_tam": {"sahih": "sahih maqtu"},
+    "rajaz_majzu": {"sahih": "sahih maqtu", "maqtu": "sahih"},  # maqtu/sahih: al-musammat (مثلث قطرب)
+    "ramal_tam": {"mahdhuf": "sahih maqsur mahdhuf", "sahih": "mahdhuf", "maqsur": "mahdhuf"},  # last two: al-muwashshah
+    "ramal_majzu": {"sahih": "sahih musabbagh mahdhuf maqsur"},
+    "sari": {"makshuf": "makshuf mawquf aslam", "makhbul": "makhbul aslam"},
+    "munsarih": {"sahih": "matwi maqtu", "matwi": "matwi maqtu"},
+    "khafif_tam": {"sahih": "sahih mushaath mahdhuf maqsur", "mushaath": "sahih"},
+    "khafif_majzu": {"sahih": "sahih maqtu"},
+    "mutaqarib_tam": {"sahih": "sahih abtar"},
+    "mutaqarib_majzu": {"mahdhuf": "mahdhuf abtar"},
+    "mutadarik_majzu": {"sahih": "sahih muraffal mudhayyal"},
 }
+NO_TASRI = {"munsarih:sahih"}  # the darb of al-Munsarih is never مستفعلن
+
+
+def form_of(sub: str) -> str:
+    return sub.partition(":")[0]
 
 
 def common_submeters(sadr: frozenset[str], ajuz: frozenset[str]) -> frozenset[str]:
     """Sub-meters of the ajuz that can follow this sadr."""
-    allowed = set(sadr)
+    allowed = set(sadr) - NO_TASRI
     for sub in sadr:
-        allowed |= AJUZ_ALSO_ALLOWS.get(sub, set())
+        form, _, arud = sub.partition(":")
+        allowed |= {f"{form}:{darb}" for darb in AARID.get(form, {}).get(arud, "").split()}
     return frozenset(allowed & ajuz)
 
 
+def clashing_half(sadr: frozenset[str], ajuz: frozenset[str]) -> tuple[str, str] | None:
+    """(form, half at fault) for two halves of one form whose endings do not go together.
+    The sadr is at fault when the form has no arud with its ending; otherwise the ajuz is."""
+    shared = {form_of(sub) for sub in sadr} & {form_of(sub) for sub in ajuz}
+    for form in SUBMETER_PRIORITY:
+        if form in shared:
+            is_arud = any(form_of(sub) == form and sub.partition(":")[2] in AARID.get(form, {}) for sub in sadr)
+            return form, "ajuz" if is_arud and form != "tawil" else "sadr"
+    return None
+
+
 def base_meter(sub: str) -> str:
-    for suffix in ("_tam", "_majzu", "_mash", "_sahih", "_maqsur"):
-        if sub.endswith(suffix):
-            return sub[: -len(suffix)]
-    return sub
+    form = form_of(sub)
+    for suffix in ("_tam", "_majzu", "_mash", "_manhuk"):
+        if form.endswith(suffix):
+            return form[: -len(suffix)]
+    return form
 
 
 # ---------------------------------------------------------------------------
@@ -417,6 +451,10 @@ def word_to_bits(
             return "100" if is_last_word else "101"
         return "1010" if is_last_word else "101"
 
+    # الـ cut off from its word at the end of a half (المدوّر: أَديمِ ال * أَرضِ): only its sakin ل is heard
+    if bare == "ال" and not is_first_word and toks[0][1] in ("", "\u064e", "\u0650") and toks[1][1] in ("", SUKUN):
+        return "0"
+
     # Special case: أنا (pronoun "I") mid-line -> 11 (short alif in classical poetry)
     # أَنّا (أنَّ + نا) has a shadda and is read in full
     if bare in ("أنا", "وأنا", "فأنا") and not is_last_word and SHADDA not in toks[-2][1]:
@@ -690,44 +728,122 @@ def word_to_bits(
     return res
 
 
+def is_vowelled(tok: tuple[str, str]) -> bool:
+    return tok[1] in VOWELS and tok[0] not in ("ا", "ى")
+
+
+def is_shadda(tok: tuple[str, str]) -> bool:
+    return SHADDA in tok[1] and tok[1].replace(SHADDA, "") in ("", SUKUN, *VOWELS)
+
+
+def last_waw_alif(toks: list[tuple[str, str]]) -> str:
+    """What a last وا without marks may be. A half can end inside a word (المدوّر: الهَوا * نِ), so it is not always a plural.
+      - "alif": a و with its own vowel, then a long ا. After a kasra, a sukun or ال it cannot be a plural (سِوا, الوا * جِدُ)
+      - "plural or alif": after a fatha (دَعَوا, الهَوا * نِ)
+      - "plural or cut": after an unmarked letter, which has a lost damma or is sakin (كَتَبوا, السَّلوا * نِ)
+      - "plural": anything else (كانوا, قالُوا)"""
+    if len(toks) < 3 or toks[-2:] != [("و", ""), ("ا", "")]:
+        return ""
+    before = toks[-3]
+    if before[0] not in ("ا", "ى") and before[1] in ("\u0650", SUKUN):
+        return "alif"
+    if len(toks) == 4 and before == ("ل", "") and (toks[0] == ("ل", "\u0650") or (toks[0][0] == "ا" and toks[0][1] in ("", "\u064e", "\u0650"))):
+        return "alif"
+    after_al = (
+        len(toks) >= 5
+        and toks[-4] in (("ل", ""), ("ل", SUKUN))
+        and (toks[-5] == ("ل", "\u0650") or (toks[-5][0] == "ا" and toks[-5][1] in ("", "\u064e", "\u0650")))
+    )
+    if (is_vowelled(before) and before[1] == "\u064e") or (is_shadda(before) and after_al):
+        return "plural or alif"
+    if len(toks) >= 4 and before[1] == "" and before[0] not in LONG_VOWEL_LETTERS and (is_vowelled(toks[-4]) or is_shadda(toks[-4])):
+        return "plural or cut"
+    return "plural"
+
+
+def cut_after_wasl(toks: list[tuple[str, str]]) -> bool:
+    """The first letters of a word cut at the end of a half, where only the last one is heard: الد * دَهرِ, اِس * تِرجاعُ.
+    الل is left out: in الل * هِ its second ل has a long vowel."""
+    if toks[-1][1] not in ("", SUKUN) or toks[0][0] != "ا":
+        return False
+    if len(toks) == 2:
+        return toks[0][1] in ("", "\u064f", "\u0650") and toks[1][0] not in LONG_VOWEL_LETTERS | {"ل"}
+    return len(toks) == 3 and toks[0][1] in ("", "\u064e", "\u0650") and toks[1] in (("ل", ""), ("ل", SUKUN)) and toks[2][0] in SUN_LETTERS - {"ل"}
+
+
+def is_cut_prefixed_al(toks: list[tuple[str, str]]) -> bool:
+    """وَال, فَال, كَال, بِال at the end of a half: the noun comes in the next one (بِال * أَنوارِ)."""
+    prefix = toks[0] == ("ب", "\u0650") or (toks[0][0] in "وفك" and toks[0][1] == "\u064e")
+    return len(toks) == 3 and prefix and toks[1] == ("ا", "") and toks[2] in (("ل", ""), ("ل", SUKUN))
+
+
 def hemistich_to_bits(text: str) -> str:
     raw_words = text.split()
     word_toks = [tokenize_word(w) for w in raw_words]
     word_toks = [t for t in word_toks if t]
     if not word_toks:
         return ""
+    for toks in word_toks:
+        if last_waw_alif(toks) == "alif":
+            toks[-2] = ("و", "\u064e")
     out = []
     m = len(word_toks)
+    cut = m > 1 and cut_after_wasl(word_toks[-1])
     for idx, toks in enumerate(word_toks):
-        next_wasl = idx + 1 < m and starts_with_sakin(word_toks[idx + 1])
+        if idx == m - 1 and (cut or is_cut_prefixed_al(toks)):
+            out.append("0" if cut else "10")
+            continue
+        next_wasl = idx + 1 < m and (starts_with_sakin(word_toks[idx + 1]) or (cut and idx == m - 2))
         out.append(word_to_bits(toks, idx == 0, idx == m - 1, next_wasl))
     return "".join(out)
 
 
-def hemistich_to_bits_with_end_ha(text: str) -> tuple[str, bool]:
-    """Return (bits, ends_with_vocalized_ha_wasl).
-    When the hemistich ends in a vocalized pronominal هُ/هِ (word len >= 2), classical Arabic
-    allows EITHER saturated '10' (إشباع) OR pausal '0' (هاء الوصل الساكنة, e.g. واغِلُهُ -> واغِلُهْ).
-    In OpenType GSUB, this is compiled as a single alternate end token `he_ha`!"""
-    raw_words = text.split()
-    word_toks = [tokenize_word(w) for w in raw_words]
-    word_toks = [t for t in word_toks if t]
-    if not word_toks:
-        return "", False
-    out = []
-    m = len(word_toks)
-    for idx, toks in enumerate(word_toks):
-        next_wasl = idx + 1 < m and starts_with_sakin(word_toks[idx + 1])
-        out.append(word_to_bits(toks, idx == 0, idx == m - 1, next_wasl))
-    bits = "".join(out)
-    last_w = word_toks[-1]
-    end_ha = (
-        len(last_w) >= 2
-        and last_w[-1][0] == "ه"
-        and last_w[-1][1] in ("\u064f", "\u0650")
-        and bits.endswith("10")
-    )
-    return bits, end_ha
+def is_consonant_end(toks: list[tuple[str, str]]) -> bool:
+    """A last و or ي typed without a mark, after a sakin letter: السَّهْو, ظَبْي, هَواي.
+    It is no long vowel there but a letter that takes a vowel, like any other (الكناش ١/٢١٨، شرح المفصل ٢/٢٠٦)."""
+    return len(toks) >= 3 and toks[-1] in (("و", ""), ("ي", "")) and (toks[-2][1] == SUKUN or toks[-2] in (("ا", ""), ("آ", "")))
+
+
+def may_be_consonant_end(toks: list[tuple[str, str]]) -> bool:
+    """The same, but the letter before it has no mark either. The spelling then fits two words:
+    الوَحي is الوَحْيُ, while يَدي is يَدِي."""
+    if len(toks) < 3 or toks[-1] not in (("و", ""), ("ي", "")):
+        return False
+    (_, d0), (c1, d1) = toks[-3:-1]
+    if d1 != "" or c1 in LONG_VOWEL_LETTERS or toks[-3][0] in ("ا", "ى"):
+        return False
+    bare = "".join(ch for ch, _ in toks)
+    if bare in SINGLE_LAM_REL or split_special_prefix(bare) >= 0 or bare in ("وهو", "فهو", "لهو", "وهي", "فهي", "لهي"):
+        return False
+    return d0 in VOWELS or (SHADDA in d0 and d0.replace(SHADDA, "") in ("", *VOWELS))
+
+
+def hemistich_readings(text: str) -> list[str]:
+    """Every way the end of a half may be read, as bits. Most halves have one. An open end has more:
+      - a vocalized pronominal هُ/هِ (word len >= 2): lengthened '10' or pausal '0', e.g. واغِلُهُ -> واغِلُهْ
+      - a last letter typed without any mark: the same two, e.g. الأَسَد for الأَسَدِ or الأَسَدْ
+      - a last و or ي that may be a long vowel or a letter with a lost vowel, e.g. الوَحي
+      - a last وا that may be the plural or belong to a word cut in two, e.g. الهَوا * نِ
+    In OpenType GSUB, these are compiled as the end tokens `he_ha`, `he_wy` and `he_wa`."""
+    bits = hemistich_to_bits(text)
+    words = [t for t in map(tokenize_word, text.split()) if t]
+    if not words or len(words[-1]) < 2:
+        return [bits]
+    last = words[-1]
+    ch, d = last[-1]
+    if ch == "ه" and d in ("\u064f", "\u0650") and bits.endswith("10"):
+        return [bits, bits[:-2] + "0"]
+    if d == "" and bits.endswith("0") and (ch not in LONG_VOWEL_LETTERS or is_consonant_end(last)):
+        return [bits[:-1] + "10", bits]
+    waw_alif = last_waw_alif(last)
+    if waw_alif == "plural or alif":
+        return [bits, bits[:-1] + "10"]
+    if waw_alif == "plural or cut" and bits.endswith("10"):
+        return [bits, bits[:-2] + "010"]
+    if may_be_consonant_end(last) and bits.endswith("110"):
+        stem = bits[:-2]
+        return [bits, stem + "010", stem + "00"]
+    return [bits]
 
 
 # ---------------------------------------------------------------------------
@@ -737,8 +853,18 @@ def expand_patterns(feet_choices: list[list[str]]) -> set[str]:
     return {"".join(combo) for combo in itertools.product(*feet_choices)}
 
 
+def expand_with_muaqabah(feet_choices: list[list[str]]) -> set[str]:
+    """Like expand_patterns, but a foot that lost its last sakin (الكف) is never followed by one that lost its
+    second (الخبن). In the meters of al-muaqabah the first ends on a vowel and the second begins with two."""
+    return {
+        "".join(combo)
+        for combo in itertools.product(*feet_choices)
+        if not any(a.endswith("1") and b.startswith("11") for a, b in zip(combo, combo[1:]))
+    }
+
+
 def build_submeter_languages() -> dict[str, set[str]]:
-    """Build canonical exact hemistich bit-string sets per (meter, form)."""
+    """Build canonical exact hemistich bit-string sets per (meter, form, ending)."""
     M: dict[str, set[str]] = defaultdict(set)
 
     FAULUN_HASHW = ["11010", "1101"]
@@ -750,159 +876,105 @@ def build_submeter_languages() -> dict[str, set[str]]:
 
     MUSTAF_HASHW = ["1010110", "110110", "101110"]
     MUSTAF_RAJAZ = ["1010110", "110110", "101110", "11110"]  # سالم + مخبون + مطوي + مخبول (الخبل في الرجز)
-    MUSTAF_KHAFIF = ["1010110", "110110"]
+    MUSTAF_KHAFIF = ["1010110", "110110", "101011"]  # سالم + مخبون + مكفوف (الكف صالح: العقد الفريد ٦/٣١٩، ٣٢١)
 
     FAILATUN_HASHW = ["1011010", "111010"]
+    FAILATUN_KAFF = [*FAILATUN_HASHW, "101101"]  # سالم + مخبون + مكفوف (الكف صالح: أهدى سبيل ص ٣٢)
 
-    MUFAALATUN_HASHW = ["1101110", "1101010"]
-    MUTAFAILUN_HASHW = ["1110110", "1010110"]
+    MUFAALATUN_HASHW = ["1101110", "1101010", "110101"]  # سالم + معصوب + منقوص (النقص صالح: العقد الفريد ٦/٣٠٠)
+    MUTAFAILUN_HASHW = ["1110110", "1010110", "110110"]  # سالم + مضمر + موقوص (الوقص صالح: أهدى سبيل ص ٤٣)
     MAFULATU_HASHW = ["1010101", "101101", "110101"]
 
+    def add(form: str, hashw: list[list[str]], endings: dict[str, list[str]], expand=expand_patterns):
+        for name, shapes in endings.items():
+            M[f"{form}:{name}"] = expand([*hashw, shapes])
+
     # 1. الطويل
-    TAWIL_HASHW = [FAULUN_HASHW, MAFAILUN_TAWIL, FAULUN_HASHW]
-    M["tawil"] = expand_patterns(TAWIL_HASHW + [["110110", "11010"]])
-    M["tawil_sahih"] = expand_patterns(TAWIL_HASHW + [["1101010"]])  # ends in مفاعيلن
-    M["tawil_maqsur"] = expand_patterns(TAWIL_HASHW + [["110100"]])  # ends in مفاعيلْ
+    add("tawil", [FAULUN_HASHW, MAFAILUN_TAWIL, FAULUN_HASHW], {
+        "maqbud": ["110110"], "sahih": ["1101010"], "mahdhuf": ["11010"], "maqsur": ["110100"],
+    })
 
     # 2. المديد
-    M["madid"] = expand_patterns([
-        FAILATUN_HASHW,
-        FAILUN_HASHW,
-        ["1011010", "111010", "10110", "1110", "1010", "101100"],
-    ])
+    add("madid", [FAILATUN_KAFF, FAILUN_HASHW], {
+        "sahih": ["1011010", "111010"], "mahdhuf": ["10110"], "makhbun": ["1110"], "abtar": ["1010"], "maqsur": ["101100"],
+    }, expand_with_muaqabah)
 
     # 3. البسيط (تام vs مجزوء/مخلع)
-    M["basit_tam"] = expand_patterns([
-        MUSTAF_HASHW,
-        FAILUN_HASHW,
-        MUSTAF_HASHW,
-        ["1110", "1010", "10110"],
-    ])
-    M["basit_majzu"] = expand_patterns([
-        MUSTAF_HASHW,
-        FAILUN_HASHW,
-        ["1010110", "110110", "101010", "11010", "10101100"],
-    ])
+    add("basit_tam", [MUSTAF_HASHW, FAILUN_HASHW, MUSTAF_HASHW], {
+        "makhbun": ["1110"], "maqtu": ["1010"], "sahih": ["10110"],
+    })
+    add("basit_majzu", [MUSTAF_HASHW, FAILUN_HASHW], {
+        "sahih": ["1010110", "110110"], "maqtu": ["101010", "11010"], "mudhayyal": ["10101100"],
+    })
 
     # 4. الوافر (تام vs مجزوء)
-    M["wafir_tam"] = expand_patterns([
-        MUFAALATUN_HASHW,
-        MUFAALATUN_HASHW,
-        ["11010"],
-    ])
-    M["wafir_majzu"] = expand_patterns([
-        MUFAALATUN_HASHW,
-        ["1101110", "1101010"],
-    ])
+    add("wafir_tam", [MUFAALATUN_HASHW, MUFAALATUN_HASHW], {"maqtuf": ["11010"]})
+    add("wafir_majzu", [MUFAALATUN_HASHW], {"sahih": ["1101110", "1101010"]})
 
     # 5. الكامل (تام vs مجزوء)
-    M["kamil_tam"] = expand_patterns([
-        MUTAFAILUN_HASHW,
-        MUTAFAILUN_HASHW,
-        ["1110110", "1010110", "111010", "101010", "1110", "1010"],
-    ])
-    M["kamil_majzu"] = expand_patterns([
-        MUTAFAILUN_HASHW,
-        ["1110110", "1010110", "111011010", "101011010", "11101100", "10101100", "111010", "101010"],
-    ])
+    add("kamil_tam", [MUTAFAILUN_HASHW, MUTAFAILUN_HASHW], {
+        "sahih": MUTAFAILUN_HASHW, "maqtu": ["111010", "101010"], "ahadhdh": ["1110"], "mudmar": ["1010"],
+    })
+    add("kamil_majzu", [MUTAFAILUN_HASHW], {
+        "sahih": MUTAFAILUN_HASHW, "muraffal": ["111011010", "101011010"],
+        "mudhayyal": ["11101100", "10101100"], "maqtu": ["111010", "101010"],
+    })
 
     # 6. الهزج
-    M["hazaj"] = expand_patterns([
-        MAFAILUN_HAZAJ,
-        ["1101010", "11010", "110100"],
-    ])
+    add("hazaj", [MAFAILUN_HAZAJ], {"sahih": ["1101010"], "mahdhuf": ["11010"], "maqsur": ["110100"]})
 
     # 7. الرجز (تام vs مجزوء)
-    M["rajaz_tam"] = expand_patterns([
-        MUSTAF_RAJAZ,
-        MUSTAF_RAJAZ,
-        ["1010110", "110110", "101110", "101010", "11010"],
-    ])
-    M["rajaz_majzu"] = expand_patterns([
-        MUSTAF_HASHW,
-        ["1010110", "110110", "101110", "101010", "11010"],
-    ])
+    MUSTAF_ENDINGS = {"sahih": ["1010110", "110110", "101110"], "maqtu": ["101010", "11010"]}
+    add("rajaz_tam", [MUSTAF_RAJAZ, MUSTAF_RAJAZ], MUSTAF_ENDINGS)
+    add("rajaz_majzu", [MUSTAF_HASHW], MUSTAF_ENDINGS)
 
-    # 8. الرمل (تام vs مجزوء)
-    M["ramal_tam"] = expand_patterns([
-        FAILATUN_HASHW,
-        FAILATUN_HASHW,
-        ["1011010", "111010", "10110", "1110", "101100", "11100"],
-    ])
-    M["ramal_majzu"] = expand_patterns([
-        FAILATUN_HASHW,
-        ["1011010", "111010", "10110100", "1110100", "10110", "1110", "101100"],
-    ])
+    # 8. الرمل (تام vs مجزوء)، والكف فيه صالح: العقد الفريد ٦/٣١١
+    add("ramal_tam", [FAILATUN_KAFF, FAILATUN_KAFF], {
+        "sahih": ["1011010", "111010"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100", "11100"],
+    }, expand_with_muaqabah)
+    add("ramal_majzu", [FAILATUN_KAFF], {
+        "sahih": ["1011010", "111010"], "musabbagh": ["10110100", "1110100"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100"],
+    }, expand_with_muaqabah)
 
-    # 9. السريع
-    M["sari"] = expand_patterns([
-        MUSTAF_HASHW,
-        MUSTAF_HASHW,
-        ["10110", "101100", "1110", "1010", "101010", "1010100"],
-    ])
+    # 9. السريع (the last two are المشطور)
+    add("sari", [MUSTAF_HASHW, MUSTAF_HASHW], {
+        "makshuf": ["10110"], "mawquf": ["101100"], "makhbul": ["1110"], "aslam": ["1010"],
+        "mashtur_makshuf": ["101010"], "mashtur_mawquf": ["1010100"],
+    })
 
     # 10. المنسرح
-    M["munsarih"] = expand_patterns([
-        MUSTAF_HASHW,
-        MAFULATU_HASHW,
-        ["101110", "101010", "1010110", "110110"],
-    ])
+    add("munsarih", [MUSTAF_HASHW, MAFULATU_HASHW], {
+        "matwi": ["101110"], "maqtu": ["101010"], "sahih": ["1010110", "110110"],
+    })
+
+    # المنهوك: two feet, and no الطي in the second (أهدى سبيل ص ٦٠-٦١)
+    add("munsarih_manhuk", [MUSTAF_HASHW], {"mawquf": ["1010100"], "makshuf": ["101010"]})
 
     # 11. الخفيف (تام vs مجزوء)
-    M["khafif_tam"] = expand_patterns([
-        FAILATUN_HASHW,
-        MUSTAF_KHAFIF,
-        ["1011010", "111010", "101010", "10110", "1110", "101100"],
-    ])
-    M["khafif_majzu"] = expand_patterns([
-        FAILATUN_HASHW,
-        ["1010110", "110110", "11010", "101010"],
-    ])
+    add("khafif_tam", [FAILATUN_KAFF, MUSTAF_KHAFIF], {
+        "sahih": ["1011010", "111010"], "mushaath": ["101010"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100"],
+    }, expand_with_muaqabah)
+    add("khafif_majzu", [FAILATUN_KAFF], {"sahih": ["1010110", "110110"], "maqtu": ["11010", "101010"]}, expand_with_muaqabah)
 
     # 12. المضارع
-    M["mudari"] = expand_patterns([
-        ["1101010", "110110", "110101"],
-        ["1011010", "101101"],
-    ])
+    add("mudari", [["1101010", "110110", "110101"]], {"sahih": ["1011010", "101101"]})
 
     # 13. المقتضب
-    M["muqtadab"] = expand_patterns([
-        MAFULATU_HASHW,
-        ["101110", "1010110", "110110"],
-    ])
-    M["muqtadab_mash"] = {"10110110", "11010110", "110110110"}
+    add("muqtadab", [MAFULATU_HASHW], {"matwi": ["101110"]})  # الطي is required (أهدى سبيل ص ٦٦)
+    M["muqtadab_mash:mahdhuf"] = {"10110110"}  # فاعلن فعل: مال واحتجب
 
     # 14. المجتث
-    M["mujtath"] = expand_patterns([
-        MUSTAF_KHAFIF,
-        ["1011010", "111010", "101010", "10110"],
-    ])
+    add("mujtath", [MUSTAF_KHAFIF], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]}, expand_with_muaqabah)
 
     # 15. المتقارب (تام vs مجزوء)
-    M["mutaqarib_tam"] = expand_patterns([
-        FAULUN_HASHW,
-        FAULUN_HASHW,
-        FAULUN_HASHW,
-        ["11010", "1100", "110", "10"],
-    ])
-    M["mutaqarib_majzu"] = expand_patterns([
-        FAULUN_HASHW,
-        FAULUN_HASHW,
-        ["110", "10", "11010"],
-    ])
+    add("mutaqarib_tam", [FAULUN_HASHW] * 3, {"sahih": ["11010", "1100", "110"], "abtar": ["10"]})
+    add("mutaqarib_majzu", [FAULUN_HASHW] * 2, {"mahdhuf": ["110"], "abtar": ["10"], "sahih": ["11010"]})
 
     # 16. المتدارك / الخبب (تام vs مجزوء)
-    M["mutadarik_tam"] = expand_patterns([
-        FAILUN_MUTADARIK,
-        FAILUN_MUTADARIK,
-        FAILUN_MUTADARIK,
-        ["10110", "1110", "1010"],
-    ])
-    M["mutadarik_majzu"] = expand_patterns([
-        FAILUN_MUTADARIK,
-        FAILUN_MUTADARIK,
-        ["10110", "1110", "1010", "1011010", "111010", "101100"],
-    ])
+    add("mutadarik_tam", [FAILUN_MUTADARIK] * 3, {"sahih": ["10110", "1110", "1010"]})
+    add("mutadarik_majzu", [FAILUN_MUTADARIK] * 2, {
+        "sahih": ["10110", "1110", "1010"], "muraffal": ["1011010", "111010"], "mudhayyal": ["101100"],
+    })
 
     return M
 
@@ -925,9 +997,15 @@ class ExactMultiMeterDFA:
         self.transitions = transitions
         self.accept_sets = accept_sets
         self.dead_state = dead_state
+        # What a half with an open end is accepted as, by the state before its last letter
+        self.open_end_sets = [accept_sets[transitions[one][0]] | accept_sets[zero] for zero, one in transitions]
+        # The same for a last و or ي with an unmarked letter before it (الوَحي), by the state before that letter
+        self.waw_ya_end_sets = [accept_sets[transitions[one][0]] | self.open_end_sets[zero] for zero, one in transitions]
+        # The same for a last وا that is the plural or the middle of a word (كَتَبوا, السَّلوا * نِ)
+        self.waw_alif_end_sets = [accept_sets[transitions[one][0]] | accept_sets[transitions[transitions[zero][1]][0]] for zero, one in transitions]
         # Map each non-empty accept subset to a compact integer ID (1..K) + display meter!
         unique_sets = sorted(
-            {s for s in accept_sets if s},
+            {s for s in [*accept_sets, *self.open_end_sets, *self.waw_ya_end_sets, *self.waw_alif_end_sets] if s},
             key=lambda s: (len(s), sorted(s)),
         )
         self.subset_list = unique_sets
@@ -937,7 +1015,7 @@ class ExactMultiMeterDFA:
         if not subs:
             return None
         for sm in SUBMETER_PRIORITY:
-            if sm in subs:
+            if any(form_of(sub) == sm for sub in subs):
                 return base_meter(sm)
         return base_meter(next(iter(subs)))
 
@@ -950,13 +1028,12 @@ class ExactMultiMeterDFA:
         return self.accept_sets[s], False, -1
 
     def check_hemistich(self, text: str) -> tuple[str | None, frozenset[str], bool, int]:
-        bits, end_ha = hemistich_to_bits_with_end_ha(text)
-        subs, is_dead, dpos = self.run_bits(bits)
-        if not subs and end_ha:
-            subs2, is_dead2, dpos2 = self.run_bits(bits[:-2] + "0")
-            if subs2:
-                return self.best_single_meter(subs2), subs2, False, -1
-        return self.best_single_meter(subs), subs, is_dead, dpos
+        readings = hemistich_readings(text)
+        found = frozenset().union(*(self.run_bits(bits)[0] for bits in readings))
+        if found:
+            return self.best_single_meter(found), found, False, -1
+        _, is_dead, dpos = self.run_bits(readings[0])
+        return None, found, is_dead, dpos
 
     def check_bayt(self, sadr: str, ajuz: str) -> tuple[bool, str | None, str | None]:
         """Check a full verse (sadr + ajuz) using EXACT subset intersection!
@@ -972,8 +1049,9 @@ class ExactMultiMeterDFA:
         common = common_submeters(subs_s, subs_a)
         if common:
             return True, self.best_single_meter(common), None
-        if self.best_single_meter(subs_s) == self.best_single_meter(subs_a) == "tawil":
-            return False, "tawil", "sadr"
+        clash = clashing_half(subs_s, subs_a)
+        if clash:
+            return False, base_meter(clash[0]), clash[1]
         # Both individually match some meter, but NOT the same (meter, form)! E.g., kamil_tam vs kamil_majzu!
         return False, None, "mismatch"
 
