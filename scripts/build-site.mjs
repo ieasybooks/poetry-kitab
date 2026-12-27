@@ -10,11 +10,8 @@ rmSync(outDir, { recursive: true, force: true });
 mkdirSync(join(outDir, "fonts"), { recursive: true });
 
 // Copy static web files
-for (const file of ["index.html", "style.css", "app.js", "_headers"]) {
+for (const file of ["index.html", "style.css", "app.js", "_headers", "demo-poster.png"]) {
   cpSync(join(root, "web", file), join(outDir, file));
-}
-if (existsSync(join(root, "web", "demo-poster.png"))) {
-  cpSync(join(root, "web", "demo-poster.png"), join(outDir, "demo-poster.png"));
 }
 for (const fontFile of [
   "IBMPlexSansArabic-Regular.woff2",
@@ -27,13 +24,10 @@ for (const fontFile of [
 }
 cpSync(join(root, "base", "Kitab-Regular.woff2"), join(outDir, "fonts", "Kitab-Regular.woff2"));
 
-// Copy compiled font binaries, benchmark JSON, and demo video to clean root URLs
+// Copy compiled font binaries and benchmark JSON to clean root URLs
 cpSync(join(root, "dist", "PoetryKitab.ttf"), join(outDir, "PoetryKitab.ttf"));
 cpSync(join(root, "dist", "PoetryKitab.woff2"), join(outDir, "PoetryKitab.woff2"));
 cpSync(join(root, "dist", "benchmark_results.json"), join(outDir, "benchmark.json"));
-if (existsSync(join(root, "dist", "PoetryKitab-demo.mp4"))) {
-  cpSync(join(root, "dist", "PoetryKitab-demo.mp4"), join(outDir, "demo.mp4"));
-}
 
 // Integrity & strict-CSP verification
 const required = [
@@ -44,6 +38,7 @@ const required = [
   "PoetryKitab.ttf",
   "PoetryKitab.woff2",
   "benchmark.json",
+  "demo-poster.png",
   "fonts/Kitab-Regular.woff2",
   "fonts/IBMPlexSansArabic-Regular.woff2",
   "fonts/IBMPlexSansArabic-Medium.woff2",
@@ -51,10 +46,6 @@ const required = [
   "fonts/IBMPlexMono-Regular.woff2",
   "fonts/IBMPlexMono-Medium.woff2",
 ];
-
-if (process.env.REQUIRE_VIDEO === "1" || existsSync(join(root, "dist", "PoetryKitab-demo.mp4"))) {
-  required.push("demo.mp4", "demo-poster.png");
-}
 
 let totalBytes = 0;
 for (const rel of required) {
