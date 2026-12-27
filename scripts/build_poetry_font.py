@@ -48,6 +48,7 @@ from arud_engine import (
     SINGLE_PREFIXES,
     SUN_LETTERS,
     base_meter,
+    common_submeters,
     build_exact_dfa,
     build_submeter_languages,
 )
@@ -224,16 +225,19 @@ def compute_min_depths(dfa) -> list[int]:
 
 
 def compute_subset_avg_lens(submeter_langs: dict[str, set[str]], dfa) -> dict[int, float]:
-    """Average bit-length of valid patterns matching each accept subset ID (used for mismatch side selection)."""
+    """Average bit-length of valid patterns matching each accept subset ID (used for mismatch side selection).
+    The al-Tawil endings share one average, so splitting them does not change which half is marked."""
+    def whole(subs):
+        return frozenset("tawil" if base_meter(sm) == "tawil" else sm for sm in subs)
+
     str_to_subs: dict[str, set[str]] = defaultdict(set)
     for sm, ss in submeter_langs.items():
         for s in ss:
             str_to_subs[s].add(sm)
-    lens_by_id = defaultdict(list)
+    lens = defaultdict(list)
     for bits, subs in str_to_subs.items():
-        sid = dfa.subset_to_id[frozenset(subs)]
-        lens_by_id[sid].append(len(bits))
-    return {sid: sum(v) / len(v) for sid, v in lens_by_id.items()}
+        lens[whole(subs)].append(len(bits))
+    return {sid: sum(lens[whole(subs)]) / len(lens[whole(subs)]) for subs, sid in dfa.subset_to_id.items()}
 
 
 def update_name_table(font: TTFont, family: str, full_name: str, ps_name: str, version_str: str):
@@ -452,7 +456,7 @@ def compile_poetry_font():
     # -----------------------------------------------------------------------
     # Build GSUB Lookups (Prepended to ccmp before Kitab's L01!)
     # -----------------------------------------------------------------------
-    print("3. Compiling OpenType GSUB prosody pipeline + 342-state DFA...")
+    print(f"3. Compiling OpenType GSUB prosody pipeline + {n_states}-state DFA...")
     lookups = []
     ccmp_main = []
 
@@ -1597,7 +1601,7 @@ def compile_poetry_font():
 
     st_dfa = build_chunked_chain_subtables(gmap, dfa_inp, dfa_bt, {}, dfa_buckets)
     add_ccmp(wrap_extension_lookup(st_dfa, flags=FLAG_PROSODY, markFilterSet=0))
-    print(f"   Pass 3  (342-state DFA): {n_states * 2} transitions -> {len(st_dfa)} subtables")
+    print(f"   Pass 3  ({n_states}-state DFA): {n_states * 2} transitions -> {len(st_dfa)} subtables")
 
     # -----------------------------------------------------------------------
     # PASS 3b: Terminal Evaluation at HE and HE_HA [FLAG_PROSODY, MFS=0]
@@ -1660,7 +1664,7 @@ def compile_poetry_font():
         for sid_b in range(1, n_subsets + 1):
             subs_b = dfa.subset_list[sid_b - 1]
             best_b = METER_TO_IDX[dfa.best_single_meter(subs_b)]
-            common = subs_a & subs_b
+            common = common_submeters(subs_a, subs_b)
             if common:
                 # Compatible full verse! Hide redundant sadr badge, show resolved meter on ajuz!
                 m_common = METER_TO_IDX[dfa.best_single_meter(common)]
@@ -1673,7 +1677,9 @@ def compile_poetry_font():
                 b_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in subs_b)
                 a_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in subs_a)
                 b_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in subs_b)
-                if (a_has_majzu and not a_has_tam and b_has_tam) or (avg_lens[sid_a] + 2.0 <= avg_lens[sid_b]):
+                # Two al-Tawil halves only clash over the sadr's ending, so the sadr is at fault
+                sadr_ending = METERS_LIST[best_a] == METERS_LIST[best_b] == "tawil"
+                if sadr_ending or (a_has_majzu and not a_has_tam and b_has_tam) or (avg_lens[sid_a] + 2.0 <= avg_lens[sid_b]):
                     # Sadr is the broken shortened half!
                     p4_buckets[sid_a].append(([], [c_sep, sid_b], [], [(2, res_to_m_lk[best_b]), (0, lk_sub_to_brk)]))
                 else:

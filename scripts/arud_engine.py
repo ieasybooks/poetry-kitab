@@ -54,6 +54,8 @@ METER_EN_TO_AR = {
 # Each sub-meter name is "<meter>" or "<meter>_tam" / "<meter>_majzu".
 SUBMETER_PRIORITY = [
     "tawil",
+    "tawil_sahih",
+    "tawil_maqsur",
     "basit_tam",
     "basit_majzu",
     "rajaz_tam",
@@ -81,8 +83,26 @@ SUBMETER_PRIORITY = [
 ]
 
 
+# Endings an ajuz may take besides the sadr's own. The sadr of al-Tawil ends in مفاعلن, and the ajuz may
+# then end in مفاعيلن. A sadr ending in مفاعيلن needs an ajuz that ends the same way (التصريع).
+# مفاعيلْ is also what مفاعيلن looks like when its last vowel is not typed, so it is never flagged.
+AJUZ_ALSO_ALLOWS = {
+    "tawil": {"tawil_sahih", "tawil_maqsur"},
+    "tawil_sahih": {"tawil_maqsur"},
+    "tawil_maqsur": {"tawil", "tawil_sahih"},
+}
+
+
+def common_submeters(sadr: frozenset[str], ajuz: frozenset[str]) -> frozenset[str]:
+    """Sub-meters of the ajuz that can follow this sadr."""
+    allowed = set(sadr)
+    for sub in sadr:
+        allowed |= AJUZ_ALSO_ALLOWS.get(sub, set())
+    return frozenset(allowed & ajuz)
+
+
 def base_meter(sub: str) -> str:
-    for suffix in ("_tam", "_majzu", "_mash"):
+    for suffix in ("_tam", "_majzu", "_mash", "_sahih", "_maqsur"):
         if sub.endswith(suffix):
             return sub[: -len(suffix)]
     return sub
@@ -577,12 +597,10 @@ def build_submeter_languages() -> dict[str, set[str]]:
     MAFULATU_HASHW = ["1010101", "101101", "110101"]
 
     # 1. الطويل
-    M["tawil"] = expand_patterns([
-        FAULUN_HASHW,
-        MAFAILUN_TAWIL,
-        FAULUN_HASHW,
-        ["1101010", "110110", "11010", "110100"],
-    ])
+    TAWIL_HASHW = [FAULUN_HASHW, MAFAILUN_TAWIL, FAULUN_HASHW]
+    M["tawil"] = expand_patterns(TAWIL_HASHW + [["110110", "11010"]])
+    M["tawil_sahih"] = expand_patterns(TAWIL_HASHW + [["1101010"]])  # ends in مفاعيلن
+    M["tawil_maqsur"] = expand_patterns(TAWIL_HASHW + [["110100"]])  # ends in مفاعيلْ
 
     # 2. المديد
     M["madid"] = expand_patterns([
@@ -789,9 +807,11 @@ class ExactMultiMeterDFA:
             return False, self.best_single_meter(subs_a), "sadr"
         if not subs_a:
             return False, self.best_single_meter(subs_s), "ajuz"
-        common = subs_s & subs_a
+        common = common_submeters(subs_s, subs_a)
         if common:
             return True, self.best_single_meter(common), None
+        if self.best_single_meter(subs_s) == self.best_single_meter(subs_a) == "tawil":
+            return False, "tawil", "sadr"
         # Both individually match some meter, but NOT the same (meter, form)! E.g., kamil_tam vs kamil_majzu!
         return False, None, "mismatch"
 
