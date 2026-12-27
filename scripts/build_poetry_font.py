@@ -367,13 +367,13 @@ def compile_poetry_font():
         add_glyph(gn, Glyph(), 0, 0, 3)
 
     B0, B1, B1_HA, NOOP = "pk_b0", "pk_b1", "pk_b1_ha", "pk_noop"
-    HE, HE_HA, SEP = "pk_he", "pk_he_ha", "pk_sep"
+    HE, HE_HA, HE_WY, SEP = "pk_he", "pk_he_ha", "pk_he_wy", "pk_sep"
     RES_BRK, RES_SHORT, RES_HIDE = "pk_res_brk", "pk_res_short", "pk_res_hide"
     ERR_FLAG, BLANK = "pk_err", "pk_blank"
     SUB = [""] + [f"pk_sub_{sid}" for sid in range(1, n_subsets + 1)]
     RES_M = [f"pk_res_m_{mi}" for mi in range(len(METERS_LIST))]
 
-    for gn in [B0, B1, B1_HA, NOOP, HE, HE_HA, SEP, RES_BRK, RES_SHORT, RES_HIDE, ERR_FLAG, BLANK] + SUB[1:] + RES_M:
+    for gn in [B0, B1, B1_HA, NOOP, HE, HE_HA, HE_WY, SEP, RES_BRK, RES_SHORT, RES_HIDE, ERR_FLAG, BLANK] + SUB[1:] + RES_M:
         add_glyph(gn, Glyph(), 0, 0, 3)
 
     # --- Add visual COLR v0 Waves & Badges ---
@@ -431,7 +431,7 @@ def compile_poetry_font():
 
     # --- Build GDEF MarkGlyphSetsDef ---
     # MFS 0 (PROSODY_SET): Q + bits + end markers + SEP + results (used by DFA & bit post-passes!)
-    mfs_prosody = Q + [B0, B1, B1_HA, HE, HE_HA, SEP, RES_BRK, RES_SHORT, RES_HIDE] + SUB[1:] + RES_M
+    mfs_prosody = Q + [B0, B1, B1_HA, HE, HE_HA, HE_WY, SEP, RES_BRK, RES_SHORT, RES_HIDE] + SUB[1:] + RES_M
     # MFS 1 (RESULT_SET): ONLY results + SEP (used by two-hemistich compatibility pass!)
     mfs_result = SUB[1:] + [RES_BRK, RES_SHORT, RES_HIDE, SEP] + RES_M
     # MFS 2 (PROP_SET): Q + NOOP + ERR_FLAG + RES_BRK + blockers (SEP, RES_M, RES_HIDE, RES_SHORT, SUB)
@@ -515,6 +515,7 @@ def compile_poetry_font():
         "0100": [B0, B1, B0, B0],
         "b1_ha": [B1_HA],
         "he_ha": [NOOP, HE_HA],
+        "he_wy": [NOOP, HE_WY],
     }
     emit_lk = {}
     for pat, mks in EMIT_PATTERNS.items():
@@ -1401,6 +1402,30 @@ def compile_poetry_font():
     add_ccmp(wrap_extension_lookup([st_p23], flags=IGNORE_MARKS))
 
     # -----------------------------------------------------------------------
+    # PASS 2.3b: A last و or ي that is not a long vowel [IGNORE_MARKS]
+    #   Exact match to `is_consonant_end` and `may_be_consonant_end` in arud_engine.py!
+    #   - after a sakin letter (السَّهْو, هَواي): an open end, like any unmarked last letter -> HE_HA
+    #   - after an unmarked letter that follows a vowel (الوَحي, يَدي): both readings -> HE_WY
+    # -----------------------------------------------------------------------
+    p23b_inp = {g: 1 for g in (MADD_W, MADD_Y, T[TAG_BARE][waw_li], T[TAG_BARE][ya_li])}  # bare after a long ا
+    p23b_bt = {MADD_A: 1, T[TAG_BARE][LETTER_TO_IDX["آ"]]: 1}  # 1 = sakin letter, 2 = letter with a vowel
+    for ch, li in LETTER_TO_IDX.items():
+        p23b_bt[T[TAG_SUKUN][li]] = 1
+        if ch not in LONG_VOWEL_LETTERS:
+            p23b_inp[T[TAG_BARE][li]] = 2
+        if ch not in ("ا", "ى"):
+            for ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA, TAG_SHADDA):
+                p23b_bt[T[ti][li]] = 2
+    # Any letter or word space after it: not the end of the half
+    p23b_la = {g: 1 for g in [*all_temp_to_li, *DONE, DONE_WASL_A, BIN_B, SP_WORD]}
+    p23b_rules = {
+        1: [([1], [], [1], []), ([1], [], [], [(0, emit_lk["he_ha"])])],
+        2: [([2], [1], [1], []), ([2], [1], [], [(1, emit_lk["he_wy"]), (0, emit_lk[""])])],
+    }
+    st_p23b = make_chain_fmt2_subtable(gmap, p23b_inp, p23b_bt, p23b_la, p23b_rules, list(p23b_inp))
+    add_ccmp(wrap_extension_lookup([st_p23b], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
     # PASS 2.4: Bare Consonant Rules + Silent Plural/Tanween Alif + التقاء الساكنين [IGNORE_MARKS]
     #   Run bare-consonant lookahead checks FIRST (while IS_MADD & اً/ىً are still intact!)
     # -----------------------------------------------------------------------
@@ -1685,7 +1710,7 @@ def compile_poetry_font():
     # 2.6d: Append HE to the last bit of each hemistich (+ ishba B1 -> B1, B0, HE)!
     lk_end_he = add_helper(make_mult_lookup({B0: [B0, HE], B1: [B1, B0, HE]}))
     st_end_he = make_chain_fmt2_subtable(
-        gmap, {B0: 1, B1: 1}, {}, {B0: 1, B1: 1, HE_HA: 1},
+        gmap, {B0: 1, B1: 1}, {}, {B0: 1, B1: 1, HE_HA: 1, HE_WY: 1},
         {1: [([], [], [1], []), ([], [], [], [(0, lk_end_he)])]},
         [B0, B1]
     )
@@ -1765,17 +1790,17 @@ def compile_poetry_font():
     print(f"   Pass 3  ({n_states}-state DFA): {n_states * 2} transitions -> {len(st_dfa)} subtables")
 
     # -----------------------------------------------------------------------
-    # PASS 3b: Terminal Evaluation at HE and HE_HA [FLAG_PROSODY, MFS=0]
-    #   Maps HE / HE_HA -> SUB[sid] | RES_SHORT | RES_BRK!
+    # PASS 3b: Terminal Evaluation at HE, HE_HA and HE_WY [FLAG_PROSODY, MFS=0]
+    #   Maps HE / HE_HA / HE_WY -> SUB[sid] | RES_SHORT | RES_BRK!
     # -----------------------------------------------------------------------
     term_target_lks = {}
     def get_term_lk(target_g: str) -> int:
         if target_g not in term_target_lks:
-            term_target_lks[target_g] = add_helper(make_single_lookup({HE: target_g, HE_HA: target_g}))
+            term_target_lks[target_g] = add_helper(make_single_lookup({HE: target_g, HE_HA: target_g, HE_WY: target_g}))
         return term_target_lks[target_g]
 
-    term_inp = {HE: 1, HE_HA: 2}
-    term_buckets = {1: [], 2: []}
+    term_inp = {HE: 1, HE_HA: 2, HE_WY: 3}
+    term_buckets = {1: [], 2: [], 3: []}
     for s in range(n_states):
         # 1) Normal HE
         subs = dfa.accept_sets[s]
@@ -1796,6 +1821,15 @@ def compile_poetry_font():
         else:
             tgt_ha = RES_BRK
         term_buckets[2].append(([s + 1], [], [], [(0, get_term_lk(tgt_ha))]))
+
+        # 3) A last و or ي that may be a long vowel or not (HE_WY)
+        if dfa.waw_ya_end_sets[s]:
+            tgt_wy = SUB[dfa.subset_to_id[dfa.waw_ya_end_sets[s]]]
+        elif s10 != dfa.dead_state and min_depths[s] < 6:
+            tgt_wy = RES_SHORT
+        else:
+            tgt_wy = RES_BRK
+        term_buckets[3].append(([s + 1], [], [], [(0, get_term_lk(tgt_wy))]))
 
     st_term = build_chunked_chain_subtables(gmap, term_inp, dfa_bt, {}, term_buckets)
     add_ccmp(wrap_extension_lookup(st_term, flags=FLAG_PROSODY, markFilterSet=0))
@@ -1869,7 +1903,7 @@ def compile_poetry_font():
     # -----------------------------------------------------------------------
     # PASS 6: Cleanup all remaining invisible DFA/control marks -> BLANK (except ERR_FLAG, RES_BRK, RES_M!)
     # -----------------------------------------------------------------------
-    clean_marks_map = {g: BLANK for g in Q + [NOOP, SEP, RES_HIDE, B0, B1, B1_HA, HE, HE_HA]}
+    clean_marks_map = {g: BLANK for g in Q + [NOOP, SEP, RES_HIDE, B0, B1, B1_HA, HE, HE_HA, HE_WY]}
     add_ccmp(make_single_lookup(clean_marks_map, flags=0))
 
     # -----------------------------------------------------------------------

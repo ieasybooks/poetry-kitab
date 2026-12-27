@@ -21,8 +21,6 @@ import random
 from collections import defaultdict
 from pathlib import Path
 
-import uharfbuzz as hb
-
 from arud_engine import METER_EN_TO_AR
 from eval_kitabah_arudiyyah import BeatReader, kitabah_to_bits
 from eval_poetry_font import HarfBuzzPoetryEvaluator
@@ -317,14 +315,8 @@ class Score:
         self.totals: dict[str, list[int]] = {}
 
     def beats(self, half: str) -> set[str]:
-        """The beats of a half. A pronoun ه or an unmarked letter at its end has two: lengthened or quiet."""
-        buf = hb.Buffer()
-        buf.add_str(half)
-        buf.guess_segment_properties()
-        hb.shape(self.reader.hb_font, buf)
-        names = [self.reader.order[i.codepoint] for i in reversed(buf.glyph_infos)]
-        bits = "".join({"pk_b0": "0", "pk_b1": "1"}.get(n, "") for n in names)
-        return {bits + "10", bits + "0"} if "pk_he_ha" in names else {lengthen(bits)}
+        """The beats of a half. An open end (a pronoun ه or an unmarked last letter) can be read in more than one way."""
+        return {lengthen(bits) for bits in self.reader.half(half)}
 
     def answer(self, sadr: str, ajuz: str | None) -> str | None:
         """The bahr the font names, or None when it marks the verse."""

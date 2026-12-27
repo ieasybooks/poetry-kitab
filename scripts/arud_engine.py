@@ -742,33 +742,46 @@ def hemistich_to_bits(text: str) -> str:
     return "".join(out)
 
 
-def hemistich_to_bits_with_open_end(text: str) -> tuple[str, bool]:
-    """Return (bits, open_end). An open end may be read as saturated '10' (إشباع) or as pausal '0':
-      - a vocalized pronominal هُ/هِ (word len >= 2), e.g. واغِلُهُ -> واغِلُهْ
-      - a last letter typed without any mark, e.g. الأَسَد for الأَسَدِ or الأَسَدْ
-    The bits returned for an open end are the saturated ones.
-    In OpenType GSUB, this is compiled as a single alternate end token `he_ha`!"""
-    raw_words = text.split()
-    word_toks = [tokenize_word(w) for w in raw_words]
-    word_toks = [t for t in word_toks if t]
-    if not word_toks:
-        return "", False
-    out = []
-    m = len(word_toks)
-    for idx, toks in enumerate(word_toks):
-        next_wasl = idx + 1 < m and starts_with_sakin(word_toks[idx + 1])
-        out.append(word_to_bits(toks, idx == 0, idx == m - 1, next_wasl))
-    bits = "".join(out)
-    last_w = word_toks[-1]
-    end_ha = (
-        len(last_w) >= 2
-        and last_w[-1][0] == "ه"
-        and last_w[-1][1] in ("\u064f", "\u0650")
-        and bits.endswith("10")
-    )
-    if len(last_w) >= 2 and last_w[-1][1] == "" and last_w[-1][0] not in LONG_VOWEL_LETTERS and bits.endswith("0"):
-        return bits[:-1] + "10", True
-    return bits, end_ha
+def is_consonant_end(toks: list[tuple[str, str]]) -> bool:
+    """A last و or ي typed without a mark, after a sakin letter: السَّهْو, ظَبْي, هَواي.
+    It is no long vowel there but a letter that takes a vowel, like any other (الكناش ١/٢١٨، شرح المفصل ٢/٢٠٦)."""
+    return len(toks) >= 3 and toks[-1] in (("و", ""), ("ي", "")) and (toks[-2][1] == SUKUN or toks[-2] in (("ا", ""), ("آ", "")))
+
+
+def may_be_consonant_end(toks: list[tuple[str, str]]) -> bool:
+    """The same, but the letter before it has no mark either. The spelling then fits two words:
+    الوَحي is الوَحْيُ, while يَدي is يَدِي."""
+    if len(toks) < 3 or toks[-1] not in (("و", ""), ("ي", "")):
+        return False
+    (_, d0), (c1, d1) = toks[-3:-1]
+    if d1 != "" or c1 in LONG_VOWEL_LETTERS or toks[-3][0] in ("ا", "ى"):
+        return False
+    bare = "".join(ch for ch, _ in toks)
+    if bare in SINGLE_LAM_REL or split_special_prefix(bare) >= 0 or bare in ("وهو", "فهو", "لهو", "وهي", "فهي", "لهي"):
+        return False
+    return d0 in VOWELS or (SHADDA in d0 and d0.replace(SHADDA, "") in ("", *VOWELS))
+
+
+def hemistich_readings(text: str) -> list[str]:
+    """Every way the end of a half may be read, as bits. Most halves have one. An open end has more:
+      - a vocalized pronominal هُ/هِ (word len >= 2): lengthened '10' or pausal '0', e.g. واغِلُهُ -> واغِلُهْ
+      - a last letter typed without any mark: the same two, e.g. الأَسَد for الأَسَدِ or الأَسَدْ
+      - a last و or ي that may be a long vowel or a letter with a lost vowel, e.g. الوَحي
+    In OpenType GSUB, these are compiled as the end tokens `he_ha` and `he_wy`."""
+    bits = hemistich_to_bits(text)
+    words = [t for t in map(tokenize_word, text.split()) if t]
+    if not words or len(words[-1]) < 2:
+        return [bits]
+    last = words[-1]
+    ch, d = last[-1]
+    if ch == "ه" and d in ("\u064f", "\u0650") and bits.endswith("10"):
+        return [bits, bits[:-2] + "0"]
+    if d == "" and bits.endswith("0") and (ch not in LONG_VOWEL_LETTERS or is_consonant_end(last)):
+        return [bits[:-1] + "10", bits]
+    if may_be_consonant_end(last) and bits.endswith("110"):
+        stem = bits[:-2]
+        return [bits, stem + "010", stem + "00"]
+    return [bits]
 
 
 # ---------------------------------------------------------------------------
@@ -924,9 +937,11 @@ class ExactMultiMeterDFA:
         self.dead_state = dead_state
         # What a half with an open end is accepted as, by the state before its last letter
         self.open_end_sets = [accept_sets[transitions[one][0]] | accept_sets[zero] for zero, one in transitions]
+        # The same for a last و or ي with an unmarked letter before it (الوَحي), by the state before that letter
+        self.waw_ya_end_sets = [accept_sets[transitions[one][0]] | self.open_end_sets[zero] for zero, one in transitions]
         # Map each non-empty accept subset to a compact integer ID (1..K) + display meter!
         unique_sets = sorted(
-            {s for s in [*accept_sets, *self.open_end_sets] if s},
+            {s for s in [*accept_sets, *self.open_end_sets, *self.waw_ya_end_sets] if s},
             key=lambda s: (len(s), sorted(s)),
         )
         self.subset_list = unique_sets
@@ -949,13 +964,12 @@ class ExactMultiMeterDFA:
         return self.accept_sets[s], False, -1
 
     def check_hemistich(self, text: str) -> tuple[str | None, frozenset[str], bool, int]:
-        bits, open_end = hemistich_to_bits_with_open_end(text)
-        subs, is_dead, dpos = self.run_bits(bits)
-        if open_end:
-            both = subs | self.run_bits(bits[:-2] + "0")[0]
-            if both:
-                return self.best_single_meter(both), both, False, -1
-        return self.best_single_meter(subs), subs, is_dead, dpos
+        readings = hemistich_readings(text)
+        found = frozenset().union(*(self.run_bits(bits)[0] for bits in readings))
+        if found:
+            return self.best_single_meter(found), found, False, -1
+        _, is_dead, dpos = self.run_bits(readings[0])
+        return None, found, is_dead, dpos
 
     def check_bayt(self, sadr: str, ajuz: str) -> tuple[bool, str | None, str | None]:
         """Check a full verse (sadr + ajuz) using EXACT subset intersection!
