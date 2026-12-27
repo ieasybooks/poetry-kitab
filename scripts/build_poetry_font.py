@@ -1311,10 +1311,10 @@ def compile_poetry_font():
     for ti in range(N_TAGS):
         for li in range(36):
             g = T[ti][li]
-            if li == waw_li:
+            if ti in (TAG_TAN_F, TAG_SH_TAN):
+                p23_bt[g] = 2  # before the و rule, for سِوًى and هَوًى
+            elif li == waw_li:
                 p23_bt[g] = 3 if ti in (TAG_FATHA, TAG_SHADDA) else 1  # the dual دَعَوَا ends in a long ا
-            elif ti in (TAG_TAN_F, TAG_SH_TAN):
-                p23_bt[g] = 2
             else:
                 p23_bt[g] = 3
     for li in range(36):
