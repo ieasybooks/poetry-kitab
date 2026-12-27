@@ -23,6 +23,8 @@ AR_SET = set(ARABIC_LETTERS)
 SUN_LETTERS = set("تثدذرزسشصضطظلن")
 MOON_LETTERS = AR_SET - SUN_LETTERS
 
+LONG_VOWEL_LETTERS = set("اوىيآ")
+
 VOWELS = {"\u064e", "\u064f", "\u0650"}  # fatha, damma, kasra
 TANWEEN = {"\u064b", "\u064c", "\u064d"}  # fathatan, dammatan, kasratan
 SHADDA = "\u0651"
@@ -704,10 +706,11 @@ def hemistich_to_bits(text: str) -> str:
     return "".join(out)
 
 
-def hemistich_to_bits_with_end_ha(text: str) -> tuple[str, bool]:
-    """Return (bits, ends_with_vocalized_ha_wasl).
-    When the hemistich ends in a vocalized pronominal هُ/هِ (word len >= 2), classical Arabic
-    allows EITHER saturated '10' (إشباع) OR pausal '0' (هاء الوصل الساكنة, e.g. واغِلُهُ -> واغِلُهْ).
+def hemistich_to_bits_with_open_end(text: str) -> tuple[str, bool]:
+    """Return (bits, open_end). An open end may be read as saturated '10' (إشباع) or as pausal '0':
+      - a vocalized pronominal هُ/هِ (word len >= 2), e.g. واغِلُهُ -> واغِلُهْ
+      - a last letter typed without any mark, e.g. الأَسَد for الأَسَدِ or الأَسَدْ
+    The bits returned for an open end are the saturated ones.
     In OpenType GSUB, this is compiled as a single alternate end token `he_ha`!"""
     raw_words = text.split()
     word_toks = [tokenize_word(w) for w in raw_words]
@@ -727,6 +730,8 @@ def hemistich_to_bits_with_end_ha(text: str) -> tuple[str, bool]:
         and last_w[-1][1] in ("\u064f", "\u0650")
         and bits.endswith("10")
     )
+    if len(last_w) >= 2 and last_w[-1][1] == "" and last_w[-1][0] not in LONG_VOWEL_LETTERS and bits.endswith("0"):
+        return bits[:-1] + "10", True
     return bits, end_ha
 
 
@@ -925,9 +930,11 @@ class ExactMultiMeterDFA:
         self.transitions = transitions
         self.accept_sets = accept_sets
         self.dead_state = dead_state
+        # What a half with an open end is accepted as, by the state before its last letter
+        self.open_end_sets = [accept_sets[transitions[one][0]] | accept_sets[zero] for zero, one in transitions]
         # Map each non-empty accept subset to a compact integer ID (1..K) + display meter!
         unique_sets = sorted(
-            {s for s in accept_sets if s},
+            {s for s in [*accept_sets, *self.open_end_sets] if s},
             key=lambda s: (len(s), sorted(s)),
         )
         self.subset_list = unique_sets
@@ -950,12 +957,12 @@ class ExactMultiMeterDFA:
         return self.accept_sets[s], False, -1
 
     def check_hemistich(self, text: str) -> tuple[str | None, frozenset[str], bool, int]:
-        bits, end_ha = hemistich_to_bits_with_end_ha(text)
+        bits, open_end = hemistich_to_bits_with_open_end(text)
         subs, is_dead, dpos = self.run_bits(bits)
-        if not subs and end_ha:
-            subs2, is_dead2, dpos2 = self.run_bits(bits[:-2] + "0")
-            if subs2:
-                return self.best_single_meter(subs2), subs2, False, -1
+        if open_end:
+            both = subs | self.run_bits(bits[:-2] + "0")[0]
+            if both:
+                return self.best_single_meter(both), both, False, -1
         return self.best_single_meter(subs), subs, is_dead, dpos
 
     def check_bayt(self, sadr: str, ajuz: str) -> tuple[bool, str | None, str | None]:

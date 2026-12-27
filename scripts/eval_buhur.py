@@ -4,7 +4,7 @@
 Every verse is typed into the compiled font, and the answer is read from the badge it draws. Most verses are
 made of the tafilat themselves (فَعُولُنْ مَفَاعِيلُنْ ...), so a miss is about the meter and not about reading words.
 
-  Part 1: the example verses of the books
+  Part 1: the example verses of the books, then again without the last vowel of each half (الأَسَد for الأَسَدِ)
   Part 2: every arud with each of its adrub, with the good (حسن) zihafat          -> accepted, right bahr
   Part 3: at-tasri, where the arud takes the ending of the darb                   -> accepted, right bahr
   Part 4: endings, lengths or buhur that do not go together in any bahr           -> marked مكسور
@@ -244,6 +244,10 @@ def beats(tafilat: tuple[str, ...]) -> str:
     return lengthen(kitabah_to_bits(" ".join(tafilat)))
 
 
+def drop_last_vowel(half: str) -> str:
+    return half.rstrip("\u064b\u064c\u064d\u064e\u064f\u0650")
+
+
 def halves(bahr: str, hashw: list, ending: tuple, grade: int) -> list[tuple[str, ...]]:
     """Every half made of these feet, using the shapes up to this grade."""
     feet = [" ".join(foot[: grade + 1]).split() for foot in [*hashw, ending]]
@@ -313,7 +317,7 @@ class Score:
         self.totals: dict[str, list[int]] = {}
 
     def beats(self, half: str) -> set[str]:
-        """The beats of a half. A pronoun ه at its end has two: lengthened (هُو) or quiet (هْ)."""
+        """The beats of a half. A pronoun ه or an unmarked letter at its end has two: lengthened or quiet."""
         buf = hb.Buffer()
         buf.add_str(half)
         buf.guess_segment_properties()
@@ -356,6 +360,7 @@ def main():
     score = Score(args.font, args.show)
     possible, sound = Readings(ANY), Readings(ACCEPTABLE)
 
+    unmarked = []
     print("PART 1: EXAMPLE VERSES OF THE BOOKS")
     for bahr, form, hashw, arud, adrub in ADRUB:
         for darb, _, verses in adrub:
@@ -364,12 +369,16 @@ def main():
                 fits = bahr in possible.of(*got)
                 title = f"{bahr} {form}: {name(arud)} / {name(darb)}" + ("" if fits else f"   (read as {sorted(got[0])} {sorted(got[1])})")
                 score.group("Book verses", title, [(sadr, ajuz, {bahr} | sound.of(*got))])
+                if (short := (drop_last_vowel(sadr), drop_last_vowel(ajuz))) != (sadr, ajuz):
+                    unmarked.append((*short, {bahr} | sound.of(*got)))
     for bahr, form, hashw, darb, _, lines in SINGLE:
         for line in lines:
             got = score.beats(line)
             fits = {b for b, f, h, d, _, _ in SINGLE if got & {beats(x) for x in halves(b, h, d, ANY)}}
             title = f"{bahr} {form}: {name(darb)}" + ("" if bahr in fits else f"   (read as {sorted(got)})")
             score.group("Book verses", title, [(line, None, fits | {bahr})])
+
+    score.group("Book verses, last vowel not typed", "Last vowel not typed", unmarked)
 
     def verses(bahr, hashw, arud, darb, grade):
         sadrs, ajuzs = halves(bahr, hashw, arud, grade), halves(bahr, hashw, darb, grade)

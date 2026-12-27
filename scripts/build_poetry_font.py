@@ -45,6 +45,7 @@ from arud_engine import (
     ALLAH_WORDS,
     ARABIC_LETTERS,
     HIDDEN_ALIF_EXACT,
+    LONG_VOWEL_LETTERS,
     METER_EN_TO_AR,
     NO_PREFIX_SPECIAL,
     SINGLE_LAM_REL,
@@ -240,6 +241,9 @@ def compute_subset_avg_lens(submeter_langs: dict[str, set[str]], dfa) -> dict[in
     lens = defaultdict(list)
     for bits, subs in str_to_subs.items():
         lens[whole(subs)].append(len(bits))
+    for subs in dfa.subset_list:  # open ends join two subsets
+        if whole(subs) not in lens:
+            lens[whole(subs)] = [len(bits) for bits, one in str_to_subs.items() if whole(one) & whole(subs)]
     return {sid: sum(lens[whole(subs)]) / len(lens[whole(subs)]) for subs, sid in dfa.subset_to_id.items()}
 
 
@@ -440,6 +444,8 @@ def compile_poetry_font():
     mfs_he_shift = [HE, HE_HA] + user_mark_glyphs
     # MFS 6 (HE_SILENT_SET): HE + NOOP (used to shift HE past trailing silent ا/ى like نَدًى, دَارًا, قَالُوا!)
     mfs_he_silent = [HE, NOOP]
+    # MFS 7 (OPEN_END_SET): bits + HE + user marks (used to tell an unmarked last letter from a marked one!)
+    mfs_open_end = [B0, B1, HE] + user_mark_glyphs
 
     mgs = ot.MarkGlyphSetsDef()
     mgs.MarkSetTableFormat = 1
@@ -451,6 +457,7 @@ def compile_poetry_font():
         buildCoverage(user_mark_glyphs, gmap), # 4: USER_DIAC_SET
         buildCoverage(mfs_he_shift, gmap),     # 5: HE_SHIFT_SET
         buildCoverage(mfs_he_silent, gmap),    # 6: HE_SILENT_SET
+        buildCoverage(mfs_open_end, gmap),     # 7: OPEN_END_SET
     ]
     gdef.MarkGlyphSetsDef = mgs
     if gdef.Version < 0x00010002:
@@ -1722,6 +1729,17 @@ def compile_poetry_font():
     )
     add_ccmp(wrap_extension_lookup([st_he_sil], flags=FLAG_MFS_ONLY, markFilterSet=6))
 
+    # 2.6g: A last letter typed without any mark may be a sakin or may have lost its vowel (الأَسَد for الأَسَدِ):
+    #   [A[letter], B0, HE] -> [A[letter], NOOP, HE_HA]. A typed mark sits between B0 and HE, so it never matches.
+    lk_b0_to_noop = add_helper(make_single_lookup({B0: NOOP}))
+    lk_he_to_heha = add_helper(make_single_lookup({HE: HE_HA}))
+    st_open_end = make_chain_fmt2_subtable(
+        gmap, {B0: 1, HE: 2}, {A[li]: 1 for ch, li in LETTER_TO_IDX.items() if ch not in LONG_VOWEL_LETTERS}, {},
+        {1: [([1], [2], [], [(1, lk_he_to_heha), (0, lk_b0_to_noop)])]},
+        [B0]
+    )
+    add_ccmp(wrap_extension_lookup([st_open_end], flags=FLAG_MFS_ONLY, markFilterSet=7))
+
     # -----------------------------------------------------------------------
     # PASS 3: Execute the 342-State Hopcroft Multi-Meter DFA in ONE Single Pass!
     #   [FLAG_PROSODY (0x0016), MFS=0 (PROSODY_SET)]
@@ -1766,13 +1784,10 @@ def compile_poetry_font():
             tgt = RES_BRK
         term_buckets[1].append(([s + 1], [], [], [(0, get_term_lk(tgt))]))
 
-        # 2) Hemistich-final vocalized هُ/هِ (HE_HA): try saturated '10' first, else pausal '0'!
+        # 2) Open end (HE_HA): a final هُ/هِ or an unmarked last letter, read as saturated '10' or pausal '0'!
         s10 = dfa.transitions[dfa.transitions[s][1]][0]
-        s0 = dfa.transitions[s][0]
-        if dfa.accept_sets[s10]:
-            tgt_ha = SUB[dfa.subset_to_id[dfa.accept_sets[s10]]]
-        elif dfa.accept_sets[s0]:
-            tgt_ha = SUB[dfa.subset_to_id[dfa.accept_sets[s0]]]
+        if dfa.open_end_sets[s]:
+            tgt_ha = SUB[dfa.subset_to_id[dfa.open_end_sets[s]]]
         elif s10 != dfa.dead_state and min_depths[s] < 6:
             tgt_ha = RES_SHORT
         else:
