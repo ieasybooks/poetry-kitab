@@ -19,6 +19,7 @@ OpenType user controls:
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import math
 import sys
@@ -42,15 +43,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, "/home/alifadel/repositories/tashkeel-kitab/scripts")
 
 from arud_engine import (
+    ALLAH_WORDS,
     ARABIC_LETTERS,
     HIDDEN_ALIF_EXACT,
     METER_EN_TO_AR,
+    NO_PREFIX_SPECIAL,
     SINGLE_LAM_REL,
-    SINGLE_PREFIXES,
     SUN_LETTERS,
     base_meter,
     build_exact_dfa,
     build_submeter_languages,
+    special_mark_limits,
 )
 from build_font import (
     build_chunked_chain_subtables,
@@ -654,6 +657,52 @@ def compile_poetry_font():
     mim_li = LETTER_TO_IDX["م"]
 
     # -----------------------------------------------------------------------
+    # PASS 1c: Word-final و/ي after a fatha is not a long vowel (لَو, عَينَي, رَمَوا) -> tag it as sukun [USER_DIAC_SET]
+    #   Before hamzat wasl a long vowel is dropped, but this و/ي takes a vowel instead (لَوِ اِستَطَعنا, رَمَوُا القَومَ).
+    # -----------------------------------------------------------------------
+    lk_glide_suk = add_helper(make_single_lookup({T[TAG_BARE][li]: T[TAG_SUKUN][li] for li in (waw_li, ya_li)}))
+    p1c_bt = {g_fatha: 1, g_shadda: 2}
+    p1c_la = {g: 1 for g in all_T_glyphs}
+    p1c_la[T[TAG_BARE][alif_li]] = 2
+    after_fatha = ([1], [2, 1])  # nearest mark first: fatha, or shadda typed after the fatha
+    st_p1c = make_chain_fmt2_subtable(
+        gmap, {T[TAG_BARE][waw_li]: 1, T[TAG_BARE][ya_li]: 2}, p1c_bt, p1c_la,
+        {
+            1: [
+                *[(bt, [], [2, c], []) for bt in after_fatha for c in (1, 2)],
+                *[(bt, [], [2], [(0, lk_glide_suk)]) for bt in after_fatha],  # plural ـوا
+                *[(bt, [], [1], []) for bt in after_fatha],
+                *[(bt, [], [], [(0, lk_glide_suk)]) for bt in after_fatha],
+            ],
+            2: [
+                *[(bt, [], [c], []) for bt in after_fatha for c in (1, 2)],
+                *[(bt, [], [], [(0, lk_glide_suk)]) for bt in after_fatha],
+            ],
+        },
+        [T[TAG_BARE][waw_li], T[TAG_BARE][ya_li]],
+    )
+    add_ccmp(wrap_extension_lookup([st_p1c], flags=FLAG_MFS_ONLY, markFilterSet=4))
+
+    # -----------------------------------------------------------------------
+    # PASS 1d: بنُ / بنةُ between two names (الفَتحُ بنُ خاقانَ): its hamzat wasl is dropped in writing too [IGNORE_MARKS]
+    #   Its ب is tagged as sukun. No other word starts with بْ, so later passes read [SP_WORD, BIN_B] as [SP_WORD, DONE_WASL_A].
+    # -----------------------------------------------------------------------
+    BIN_B = T[TAG_SUKUN][LETTER_TO_IDX["ب"]]
+    bare_b = T[TAG_BARE][LETTER_TO_IDX["ب"]]
+    p1d_la = {g: 1 for g in all_T_glyphs}
+    for ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA):
+        p1d_la[T[ti][LETTER_TO_IDX["ن"]]] = 2
+    for ti in range(N_TAGS):
+        p1d_la[T[ti][LETTER_TO_IDX["ة"]]] = 3
+    tag_bin = [(0, add_helper(make_single_lookup({bare_b: BIN_B})))]
+    st_p1d = make_chain_fmt2_subtable(
+        gmap, {bare_b: 1}, {SP_WORD: 1}, p1d_la,
+        {1: [([1], [], [2, 3], tag_bin), ([1], [], [2, 1], []), ([1], [], [2, 2], []), ([1], [], [2], tag_bin)]},
+        [bare_b],
+    )
+    add_ccmp(wrap_extension_lookup([st_p1d], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
     # PASS 2.0: Tag word-start ALIF_WASL_START / ALIF_WASL_MID! [IGNORE_MARKS]
     #   Matches `is_wasl_word(toks)` in arud_engine.py:
     #     1) word-start ا (bare/fat/kas) + ل + any Arabic letter
@@ -749,22 +798,26 @@ def compile_poetry_font():
 
     # Build Input/Context class map for Pass 2.1:
     #   1..36: letter identity (all T[ti][li], except ALIF_WASL_START = 37, ALIF_WASL_MID = 38)
-    #   39: ه with VOWEL (fat/dam/kas)  -> split ه so الله/لله/وهو distinguish vowel vs bare/sukun on final letter!
-    #   40: ه with BARE/SUKUN
-    #   41: و with VOWEL (for وهو/فهو/لهو final و)
-    #   42: ي with VOWEL (for وهي/فهي/لهي final ي)
-    # Actually simpler: let's keep 1..36 for normal letters, 37=ALIF_WASL_START, 38=ALIF_WASL_MID,
-    # 39=ه_VOW, 40=ه_SK, 41=و_VOW, 42=و_SK, 43=ي_VOW, 44=ي_SK!
+    #   ه: 39 fatha, 47 damma/kasra, 40 other
+    #   و: 41 vowel, 42 bare/sukun, 48 other      ي: 43 vowel, 44 bare/sukun, 49 other
+    #   Marks that tell two words apart: 45 = نّ (أَنّا, not أَنا), 46 = كُ (لَكُنَّ, not لَكِنَّ), 50 = أَ (أَولي, not أُولي)
     p21_cls = {}
     for ti in range(N_TAGS):
         for li in range(36):
             g = T[ti][li]
+            vowelled = ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA)
             if li == ha_li:
-                p21_cls[g] = 39 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 40
+                p21_cls[g] = 39 if ti == TAG_FATHA else 47 if vowelled else 40
             elif li == waw_li:
-                p21_cls[g] = 41 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 42
+                p21_cls[g] = 41 if vowelled else 42 if ti in (TAG_BARE, TAG_SUKUN) else 48
             elif li == ya_li:
-                p21_cls[g] = 43 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 44
+                p21_cls[g] = 43 if vowelled else 44 if ti in (TAG_BARE, TAG_SUKUN) else 49
+            elif ARABIC_LETTERS[li] == "ن" and ti in (TAG_SHADDA, TAG_SH_TAN):
+                p21_cls[g] = 45
+            elif ARABIC_LETTERS[li] == "ك" and ti == TAG_DAMMA:
+                p21_cls[g] = 46
+            elif ARABIC_LETTERS[li] == "أ" and ti == TAG_FATHA:
+                p21_cls[g] = 50
             else:
                 p21_cls[g] = 1 + li
     p21_cls[ALIF_WASL_START] = 37
@@ -773,21 +826,23 @@ def compile_poetry_font():
     def ch_classes_p21(ch: str, pos: int = -1, word_len: int = 0) -> list[int]:
         if ch == "ا" and pos == 0:
             return [37, 38, 1 + alif_li]
-        if ch == "ه":
-            return [39, 40]
-        if ch == "و":
-            return [41, 42]
-        if ch == "ي":
-            return [43, 44]
-        return [1 + LETTER_TO_IDX[ch]]
+        split = {"ه": [39, 47, 40], "و": [41, 42, 48], "ي": [43, 44, 49]}
+        if ch in split:
+            return split[ch]
+        return [1 + LETTER_TO_IDX[ch]] + {"ن": [45], "ك": [46], "أ": [50]}.get(ch, [])
 
-    # Context class for Backtrack / LookAhead in Pass 2.1:
-    #   1: ANY Arabic letter (all keys in p21_cls + DONE)
-    #   2: SP_WORD (used to detect mid-line for أنا!)
-    p21_ctx = {g: 1 for g in p21_cls}
+    # LookAhead: 1 = any Arabic letter, 2 = SP_WORD (used to detect mid-line for أنا!)
+    # Backtrack: 3 = و/ف/أ and 4 = ب/ك/ل (possible prefixes), 1 = any other Arabic letter
+    p21_la = {g: 1 for g in p21_cls}
     for g in DONE:
-        p21_ctx[g] = 1
-    p21_ctx[SP_WORD] = 2
+        p21_la[g] = 1
+    p21_la[SP_WORD] = 2
+    p21_bt = dict(p21_la)
+    for ti in range(N_TAGS):
+        for ch in "وفأ":
+            p21_bt[T[ti][LETTER_TO_IDX[ch]]] = 3
+        for ch in "بكل":
+            p21_bt[T[ti][LETTER_TO_IDX[ch]]] = 4
 
     p21_buckets = defaultdict(list)
 
@@ -797,7 +852,6 @@ def compile_poetry_font():
         opts = []
         for idx, ch in enumerate(word):
             opts.append(ch_classes_p21(ch, idx, len(word)))
-        import itertools
         for combo in itertools.product(*opts):
             c0 = combo[0]
             tail = list(combo[1:])
@@ -807,7 +861,8 @@ def compile_poetry_font():
             # Sort actions descending by SequenceIndex just in case
             acts = sorted(acts, key=lambda x: -x[0])
             # Guard 1: ignore if preceded by Arabic letter
-            p21_buckets[c0].append(([1], tail, [], []))
+            for cb in (1, 3, 4):
+                p21_buckets[c0].append(([cb], tail, [], []))
             # Guard 2: ignore if followed by Arabic letter
             p21_buckets[c0].append(([], tail, [1], []))
             if require_midline:
@@ -816,18 +871,17 @@ def compile_poetry_font():
             else:
                 p21_buckets[c0].append(([], tail, [], acts))
 
-    # 2.1a: الله / بالله / والله / فالله / تالله
-    for w in ("الله", "بالله", "والله", "فالله", "تالله"):
-        def _allah_acts(combo, w=w):
-            # If w == "الله": pos 0 is ا (37=start -> "1", 38=mid -> ""), pos 1 is ل ("0"), pos 2 is ل ("10"), pos 3 is ه (39->"1", 40->"0")
+    # 2.1a: الله and اللهم (+ prefixes!)
+    for w, k in ALLAH_WORDS.items():
+        def _allah_acts(combo, w=w, k=k):
+            # prefixes -> "1", ا -> "1" at hemistich start else "", ل -> "0", ل -> "10", ه -> its own vowel
             # Note: hemistich-final "1" -> "10" is AUTOMATICALLY done by Pass 2.6 hemistich-end ishba!
-            if w == "الله":
-                a0 = emit_lk["1"] if combo[0] == 37 else emit_lk[""]
-                a3 = emit_lk["1"] if combo[3] == 39 else emit_lk["0"]
-                return [(0, a0), (1, emit_lk["0"]), (2, emit_lk["10"]), (3, a3)]
-            else:
-                a4 = emit_lk["1"] if combo[4] == 39 else emit_lk["0"]
-                return [(0, emit_lk["1"]), (1, emit_lk[""]), (2, emit_lk["0"]), (3, emit_lk["10"]), (4, a4)]
+            acts = [(j, emit_lk["1"]) for j in range(k)]
+            acts.append((k, emit_lk["1"] if combo[k] == 37 else emit_lk[""]))
+            acts.extend([(k + 1, emit_lk["0"]), (k + 2, emit_lk["10"])])
+            silent_ha = combo[k + 3] == 40 and not w.endswith("م")
+            acts.append((k + 3, emit_lk["0"] if silent_ha else emit_lk["1"]))
+            return acts
         add_exact_word_rule(w, _allah_acts)
 
     # 2.1b: لله / ولله / فلله
@@ -835,7 +889,7 @@ def compile_poetry_font():
         def _lillah_acts(combo, w=w):
             off = 0 if w == "لله" else 1
             acts = [] if off == 0 else [(0, emit_lk["1"])]
-            a_end = emit_lk["1"] if combo[off + 2] == 39 else emit_lk["0"]
+            a_end = emit_lk["1"] if combo[off + 2] in (39, 47) else emit_lk["0"]
             acts.extend([(off, emit_lk["10"]), (off + 1, emit_lk["10"]), (off + 2, a_end)])
             return acts
         add_exact_word_rule(w, _lillah_acts)
@@ -844,62 +898,75 @@ def compile_poetry_font():
     for w in ("وهو", "فهو", "لهو", "وهي", "فهي", "لهي"):
         def _wahuwa_acts(combo):
             # pos 0 -> 1, pos 1 (ه) -> 0, pos 2 (و/ي) -> 1 (even if bare mid-line; final ishba handles end!)
-            is_vow = combo[2] in (41, 43)
-            return [(0, emit_lk["1"]), (1, emit_lk["0"]), (2, emit_lk["1"] if is_vow else emit_lk["1"])]
+            if combo[2] in (48, 49):
+                return None  # لَهوٌ is another word
+            return [(0, emit_lk["1"]), (1, emit_lk["0"]), (2, emit_lk["1"])]
         add_exact_word_rule(w, _wahuwa_acts)
 
     # 2.1d: أنا / وأنا / فأنا (mid-line only -> drop trailing alif: 11 / 111!)
     for w in ("أنا", "وأنا", "فأنا"):
         def _ana_acts(combo, w=w):
+            if combo[-2] == 45:
+                return None  # أَنّا (أنَّ + نا) is read in full
             if len(w) == 3:
                 return [(0, emit_lk["1"]), (1, emit_lk["1"]), (2, emit_lk[""])]
             return [(0, emit_lk["1"]), (1, emit_lk["1"]), (2, emit_lk["1"]), (3, emit_lk[""])]
         add_exact_word_rule(w, _ana_acts, require_midline=True)
 
-    # 2.1e: الذي / التي / الذين / اللاتي / اللائي / اللواتي (+ prefixes!)
+    # 2.1e: الذي / التي / الذين (+ prefixes!)
     for w in SINGLE_LAM_REL:
         def _rel_acts(combo, w=w):
-            if w.startswith("لل"):
-                # لِ (1) + ل (01) -> rest handled by normal rules!
-                return [(0, emit_lk["1"]), (1, emit_lk["01"])]
-            elif w[0] == "ا":
-                a0 = emit_lk["1"] if combo[0] == 37 else emit_lk[""]
-                return [(0, a0), (1, emit_lk["01"])]
-            else:
-                # والـ / فالـ / بالـ / كالـ -> pref(1), ا(""), ل(01)
-                return [(0, emit_lk["1"]), (1, emit_lk[""]), (2, emit_lk["01"])]
+            if "لل" in w[:3]:
+                # (و/ف) + لِ -> 1 each, ل -> 01, rest handled by normal rules!
+                lam = w.index("لل") + 1
+                return [(j, emit_lk["1"]) for j in range(lam)] + [(lam, emit_lk["01"])]
+            # prefixes -> 1 each, ا -> 1 at hemistich start else "", ل -> 01
+            alif = w.index("ا")
+            acts = [(j, emit_lk["1"]) for j in range(alif)]
+            acts.append((alif, emit_lk["1"] if combo[alif] == 37 else emit_lk[""]))
+            return acts + [(alif + 1, emit_lk["01"])]
         add_exact_word_rule(w, _rel_acts)
 
-    # 2.1f: Hidden alif / silent waw words (+ single prefix و/ف/ب/ك/ل!)
-    # Exclude الله/لله/بالله/والله/فالله/تالله already handled above
-    handled_allah = {"الله", "لله", "بالله", "والله", "فالله", "تالله"}
-    no_prefix_special = {"يس", "طه"}
-    expanded_special = {}
-    for w, smap in HIDDEN_ALIF_EXACT.items():
-        if w in handled_allah or not smap:
-            continue
-        expanded_special[w] = smap
-        if w in no_prefix_special:
-            continue
-        for pref in SINGLE_PREFIXES:
-            pw = pref + w
-            if pw not in HIDDEN_ALIF_EXACT and pw not in handled_allah:
-                expanded_special[pw] = {k + 1: v for k, v in smap.items()}
+    # 2.1f: Hidden alif / silent waw words. Each word is compiled once; what may stand before it is checked by Backtrack:
+    #   nothing, one of و/ف/أ, one of ب/ك/ل, or both in that order (same as `split_special_prefix` in arud_engine.py)
+    bad_prefixes = [[1], [3, 1], [3, 3], [3, 4], [4, 1], [4, 4], [4, 3, 1], [4, 3, 3], [4, 3, 4]]  # nearest letter first
+    guarded: set[int] = set()
 
-    for w, smap in sorted(expanded_special.items(), key=lambda kv: (-len(kv[0]), kv[0])):
-        def _spec_acts(combo, smap=smap):
-            acts = []
-            for pos, act in smap.items():
-                if act == "add0":
-                    acts.append((pos, lk_force_10))
-                elif act == "silent":
-                    acts.append((pos, lk_force_sil))
-            return acts
-        add_exact_word_rule(w, _spec_acts)
+    def _spec_acts_for(word: str):
+        smap, limits = HIDDEN_ALIF_EXACT[word], special_mark_limits(word)
+        excluded = {"not damma": 46, "not fatha": 50}  # "not kasra" has its own subtable below
 
-    st_p21 = build_chunked_chain_subtables(gmap, p21_cls, p21_ctx, p21_ctx, p21_buckets)
+        def _acts(combo):
+            for pos, limit in limits:
+                if combo[pos] == excluded.get(limit) or (limit == "fatha" and combo[pos] != 39):
+                    return None
+            return [(pos, lk_force_10 if act == "add0" else lk_force_sil) for pos, act in smap.items()]
+
+        return _acts
+
+    for w in sorted(NO_PREFIX_SPECIAL):
+        add_exact_word_rule(w, _spec_acts_for(w))
+    for w in sorted(HIDDEN_ALIF_EXACT.keys() - NO_PREFIX_SPECIAL, key=lambda w: (-len(w), w)):
+        acts_for = _spec_acts_for(w)
+        for combo in itertools.product(*[ch_classes_p21(ch, i, len(w)) for i, ch in enumerate(w)]):
+            acts = acts_for(combo)
+            if acts is None:
+                continue
+            c0, tail = combo[0], list(combo[1:])
+            if c0 not in guarded:
+                guarded.add(c0)
+                p21_buckets[c0].extend((bt, [], [], []) for bt in bad_prefixes)
+            p21_buckets[c0].append(([], tail, [1], []))
+            p21_buckets[c0].append(([], tail, [], sorted(acts, key=lambda x: -x[0])))
+
+    # لِكن (أَلِكني) is not لَكِن: matched first, so no rule below sees it
+    after_li = {T[ti][LETTER_TO_IDX[ch]]: c for c, ch in enumerate("كن", 1) for ti in range(N_TAGS)}
+    li_kasra = T[TAG_KASRA][lam_li]
+    st_not_lakin = make_chain_fmt2_subtable(gmap, {li_kasra: 1}, {}, after_li, {1: [([], [], [1, 2], [])]}, [li_kasra])
+    st_p21 = [st_not_lakin, *build_chunked_chain_subtables(gmap, p21_cls, p21_bt, p21_la, p21_buckets)]
     add_ccmp(wrap_extension_lookup(st_p21, flags=IGNORE_MARKS))
-    print(f"   Pass 2.1 (Special Words): {len(expanded_special) + len(SINGLE_LAM_REL) + 17} words -> {len(st_p21)} subtables")
+    n_special = len(HIDDEN_ALIF_EXACT) + len(SINGLE_LAM_REL) + len(ALLAH_WORDS) + 12
+    print(f"   Pass 2.1 (Special Words): {n_special} words -> {len(st_p21)} subtables")
 
     # Pass 2.1g: 55 closed-class Arabic function words when typed 100% BARE (zero user marks)!
     # Upgrades specific TAG_BARE positions -> TAG_FATHA or TAG_SHADDA so subsequent madd & التقاء الساكنين
@@ -907,8 +974,8 @@ def compile_poetry_font():
     BARE_FUNC_WORDS: dict[str, dict[int, int]] = {
         # 2-letter C+sukun/wasl -> pos 0 = FATHA (10 normally, 11 before wasl!)
         "من": {0: TAG_FATHA}, "عن": {0: TAG_FATHA}, "قد": {0: TAG_FATHA},
-        "لم": {0: TAG_FATHA}, "لن": {0: TAG_FATHA}, "لو": {0: TAG_FATHA},
-        "أو": {0: TAG_FATHA}, "هل": {0: TAG_FATHA}, "بل": {0: TAG_FATHA},
+        "لم": {0: TAG_FATHA}, "لن": {0: TAG_FATHA}, "لو": {0: TAG_FATHA, 1: TAG_SUKUN},
+        "أو": {0: TAG_FATHA, 1: TAG_SUKUN}, "هل": {0: TAG_FATHA}, "بل": {0: TAG_FATHA},
         "إن": {0: TAG_FATHA}, "أن": {0: TAG_FATHA}, "هم": {0: TAG_FATHA},
         "كم": {0: TAG_FATHA}, "مذ": {0: TAG_FATHA}, "إذ": {0: TAG_FATHA},
         # 2-letter CV+CV or CV+shadda
@@ -944,6 +1011,7 @@ def compile_poetry_font():
     }
     lk_bare_to_fat = add_helper(make_single_lookup({T[TAG_BARE][li]: T[TAG_FATHA][li] for li in range(36)}))
     lk_bare_to_sh = add_helper(make_single_lookup({T[TAG_BARE][li]: T[TAG_SHADDA][li] for li in range(36)}))
+    bare_to = {TAG_FATHA: lk_bare_to_fat, TAG_SHADDA: lk_bare_to_sh, TAG_SUKUN: lk_glide_suk}
     bf_inp = {T[TAG_BARE][li]: 1 + li for li in range(36)}
     bf_ctx = {g: 1 for g in all_T_glyphs + DONE + [ALIF_WASL_START, ALIF_WASL_MID, DONE_WASL_A] + FORCE_10 + FORCE_SIL}
     bf_buckets = defaultdict(list)
@@ -951,7 +1019,7 @@ def compile_poetry_font():
         c0 = 1 + LETTER_TO_IDX[w[0]]
         tail = [1 + LETTER_TO_IDX[ch] for ch in w[1:]]
         acts = sorted(
-            [(pos, lk_bare_to_fat if tgt == TAG_FATHA else lk_bare_to_sh) for pos, tgt in pos_map.items()],
+            [(pos, bare_to[tgt]) for pos, tgt in pos_map.items()],
             key=lambda x: -x[0],
         )
         bf_buckets[c0].append(([1], tail, [], []))  # ignore if preceded by Arabic
@@ -978,114 +1046,118 @@ def compile_poetry_font():
     # -----------------------------------------------------------------------
     # PASS 2.2: Definite Article الـ (0/1/2 prefixes + للـ) & Non-الـ Prefixed Wasl [IGNORE_MARKS]
     # -----------------------------------------------------------------------
-    # Build Input/Context classes for Pass 2.2:
-    #   1: ALIF_WASL_START
-    #   2: ALIF_WASL_MID
-    #   3: ا (bare/fat/kas) mid-word (after prefix و/ف/ب/ك/أ)
-    #   4: ا (dam) mid-word (non-الـ wasl after prefix)
-    #   5: ل (bare/suk)
-    #   6: ل (kasra)  (for لِلـ!)
-    #   7: ل (other tags)
-    #   8: و/ف (any tag)
-    #   9: ب/ك (any tag)
-    #  10: أ (any tag)
-    #  11: و/ف/ب/ك/ل with EXPLICIT VOWEL (fat/dam/kas) -> for non-الـ prefixed wasl!
-    #  Wait: don't overlap 8/9/11! Split cleanly:
-    #   8: و/ف (vow), 9: و/ف (non-vow)
-    #  10: ب/ك (vow), 11: ب/ك (non-vow)
-    #  12: أ (any)
-    #  13: SUN letter (shadda / sh_tan) -> needs shadda stripped after ل!
-    #  14: SUN letter (other tags)
-    #  15: MOON consonant (sukun / shadda / sh_tan, non-ا/ى)
-    #  16: MOON consonant (bare, non-ا/ى/و/ي)
-    #  17: bare/suk/fat/tanf ا/ى or bare و/ي (madd-like, blocks bare-C1 wasl)
-    #  18: any other T Arabic letter (including DONE!)
-    # Wait: let's split Pass 2.2 into TWO super-clean, zero-overlap lookups:
+    # The ل of الـ is sakin. A ل with its own vowel belongs to the word (والِدٌ), except before hamzat wasl (الِاسم).
+    #   Pass 2.2-: الـ & للـ before hamzat wasl
     #   Pass 2.2a: Definite article الـ & للـ (with sun-letter shadda stripping!)
-    #   Pass 2.2b: Non-الـ hamzat wasl (ALIF_WASL_START/MID + prefixed {وَ,فَ,لَ,بِ,كَ}+ا+wasl)!
-
-    # --- Pass 2.2a: الـ and للـ ---
+    #   Pass 2.2b: Non-الـ hamzat wasl (ALIF_WASL_START/MID + one or two prefixes+ا+wasl)!
+    # Input classes for 2.2- and 2.2a:
+    #   1: ALIF_WASL_START   2: ALIF_WASL_MID   3: ا (bare/fat/kas) mid-word   14: ا (dam)
+    #   ل: 4 bare, 12 sukun, 5 kasra, 13 fatha, 6 other   7: و/ف, 15 with a vowel   8: ب/ك, 16 with a vowel
+    #   9: أ, 17 with fatha   10: SUN letter with shadda
+    #   11: any other Arabic letter
     p22a_cls = {}
+    lam_cls = {TAG_BARE: 4, TAG_SUKUN: 12, TAG_KASRA: 5, TAG_FATHA: 13, TAG_SHADDA: 10, TAG_SH_TAN: 10}
     for ti in range(N_TAGS):
         for li in range(36):
             g = T[ti][li]
             ch = ARABIC_LETTERS[li]
-            if li == alif_li and ti in (TAG_BARE, TAG_FATHA, TAG_KASRA):
-                p22a_cls[g] = 3
+            if li == alif_li and ti in (TAG_BARE, TAG_FATHA, TAG_KASRA, TAG_DAMMA):
+                p22a_cls[g] = 14 if ti == TAG_DAMMA else 3
             elif li == lam_li:
-                if ti in (TAG_SHADDA, TAG_SH_TAN):
-                    p22a_cls[g] = 10  # لَّ after الـ is a sun letter with shadda (اللَّيلِ, اللِّوى)!
-                elif ti in (TAG_BARE, TAG_SUKUN):
-                    p22a_cls[g] = 4
-                elif ti == TAG_KASRA:
-                    p22a_cls[g] = 5
-                else:
-                    p22a_cls[g] = 6
+                p22a_cls[g] = lam_cls.get(ti, 6)  # لَّ after الـ is a sun letter with shadda (اللَّيلِ, اللِّوى)!
             elif ch in ("و", "ف"):
-                p22a_cls[g] = 7
+                p22a_cls[g] = 15 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 7
             elif ch in ("ب", "ك"):
-                p22a_cls[g] = 8
+                p22a_cls[g] = 16 if ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA) else 8
             elif ch == "أ":
-                p22a_cls[g] = 9
+                p22a_cls[g] = 17 if ti == TAG_FATHA else 9
             elif ch in SUN_LETTERS and ti in (TAG_SHADDA, TAG_SH_TAN):
                 p22a_cls[g] = 10
             else:
                 p22a_cls[g] = 11
     p22a_cls[ALIF_WASL_START] = 1
     p22a_cls[ALIF_WASL_MID] = 2
+    p22_bt = {g: 1 for g in list(p22a_cls) + DONE + [DONE_WASL_A]}  # any Arabic letter before -> not word start!
 
-    p22a_bt = dict(p22a_cls)
-    for g in DONE:
-        p22a_bt[g] = 11
-    p22a_la = dict(p22a_bt)
-    any_ar_p22a = list(range(1, 12))
-    lam_any = (4, 5, 6)
+    # LookAhead of a sakin letter with more of the word after it (`is_sakin_start` in arud_engine.py),
+    # on the classes of Pass 2.0. A bare ل is an ordinary bare consonant here.
+    wasl_la = dict(p20_la)
+    wasl_la[T[TAG_BARE][lam_li]] = 4
+    wasl_la[T[TAG_BARE][waw_li]] = wasl_la[T[TAG_BARE][ya_li]] = 7  # sakin after ا: الَاوسِ
+    for g in DONE + [DONE_WASL_A]:
+        wasl_la[g] = 6
+    sakin_start = [[c1, c2] for c1 in (1, 3) for c2 in range(1, 8)] + [[c1, c2] for c1 in (4, 7) for c2 in (1, 2, 3, 4, 6)]
 
+    def act_list(*bits):
+        return [(pos, emit_lk[b]) for pos, b in enumerate(bits) if b is not None]
+
+    # --- Pass 2.2-: وَالِاسمُ -> وَلِسمُ: the ل takes a kasra and both alifs are silent ---
+    one_prefix_cls = (7, 15, 8, 16, 9, 17)
+    prefix_pairs = [(w, b) for w in (7, 15) for b in (8, 16)] + [(17, 15), (17, 16), (13, 16)]  # وَبِـ, أَفَـ, أَبِـ, لَبِـ
+    p22w = defaultdict(list)
+    for c_pref in (*one_prefix_cls, 5, 13):
+        p22w[c_pref].append(([1], [], [], []))
+    for la in sakin_start:
+        for c_alif in (3, 14):
+            for cl in (4, 12, 5, 13, 6):
+                p22w[1].append(([], [cl, c_alif], la, act_list("1", "1", "")))
+                p22w[2].append(([], [cl, c_alif], la, act_list("", "1", "")))
+                for c0, c1 in prefix_pairs:
+                    p22w[c0].append(([], [c1, 3, cl, c_alif], la, act_list("1", "1", "", "1", "")))
+                for c_pref in one_prefix_cls:
+                    p22w[c_pref].append(([], [3, cl, c_alif], la, act_list("1", "", "1", "")))
+                for c_li in (5, 13):
+                    p22w[c_li].append(([], [cl, c_alif], la, act_list("1", "1", "")))
+                    for c_pref in (7, 15):
+                        p22w[c_pref].append(([], [c_li, cl, c_alif], la, act_list("1", "1", "1", "")))
+    add_ccmp(wrap_extension_lookup(build_chunked_chain_subtables(gmap, p22a_cls, p22_bt, wasl_la, p22w), flags=IGNORE_MARKS))
+
+    # --- Pass 2.2a: الـ and للـ ---
+    # LookAhead classes: 1 = any Arabic letter, 2 = bare ا, 3 = bare و, 4 = bare ي
+    p22a_la = dict(p22_bt)
+    p22a_la[T[TAG_BARE][alif_li]] = 2
+    p22a_la[T[TAG_BARE][waw_li]] = 3
+    p22a_la[T[TAG_BARE][ya_li]] = 4
+    any_la = (1, 2, 3, 4)
     p22a_buckets = defaultdict(list)
-    # Helper to add الـ rules with sun-shadda strip when C_after is class 10 (sun shadda) OR normal when any other Arabic!
-    # Rule A: ALIF_WASL_START (1) + ل (4,5,6) + [10 -> strip sun shadda] / [other ar]
-    for cl in lam_any:
-        p22a_buckets[1].append(([], [cl, 10], [], [(2, lk_strip_sun_sh), (1, emit_lk["0"]), (0, emit_lk["1"])]))
-        for ca in any_ar_p22a:
-            if ca != 10:
-                p22a_buckets[1].append(([], [cl], [ca], [(1, emit_lk["0"]), (0, emit_lk["1"])]))
-    # Rule B: ALIF_WASL_MID (2) + ل (4,5,6) + [10] / [other]
-    for cl in lam_any:
-        p22a_buckets[2].append(([], [cl, 10], [], [(2, lk_strip_sun_sh), (1, emit_lk["0"]), (0, emit_lk[""])]))
-        for ca in any_ar_p22a:
-            if ca != 10:
-                p22a_buckets[2].append(([], [cl], [ca], [(1, emit_lk["0"]), (0, emit_lk[""])]))
 
-    # For word-start prefix rules (7=و/ف, 8=ب/ك, 9=أ, 5=لِ), FIRST add Backtrack=[any Arabic] ignore rule!
-    for c_pref in (7, 8, 9, 5):
-        for cb in any_ar_p22a:
-            p22a_buckets[c_pref].append(([cb], [], [], []))  # ignore mid-word!
+    def add_al(first: int, before_lam: list[int], bits: tuple, lam_may_be_vowelled: bool):
+        """الـ after `first` + `before_lam`. `bits` are the beats of those letters."""
+        n_before = 1 + len(before_lam)
+        acts = act_list(*bits, "0")
+        rules = p22a_buckets[first]
+        for cl in (4, 12):
+            inp = before_lam + [cl]
+            rules.append(([], inp + [10], [], [(n_before + 1, lk_strip_sun_sh), *acts]))
+            if cl == 4 and lam_may_be_vowelled:
+                # A bare ل before a long vowel has a vowel of its own: والاكَ, كالوا, بالي (one letter left)
+                rules.append(([], inp, [2], []))
+                if first in (13, 17) and before_lam[0] != 3:
+                    rules.extend(([], inp, [c], []) for c in (3, 4))  # أَكاليلُ
+                rules.extend(([], inp, [3, 2, c], acts) for c in any_la)
+                rules.append(([], inp, [3, 2], []))
+                rules.extend(([], inp, [c1, c2], acts) for c1 in (1, 3, 4) for c2 in any_la)
+            else:
+                rules.extend(([], inp, [c], acts) for c in any_la)
 
-    # Rule C: Double prefix (و/ف = 7) + (ب/ك = 8) + ا (3) + ل (4,5,6) + Arabic
-    for cl in lam_any:
-        p22a_buckets[7].append(([], [8, 3, cl, 10], [], [(4, lk_strip_sun_sh), (3, emit_lk["0"]), (2, emit_lk[""]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
-        for ca in any_ar_p22a:
-            if ca != 10:
-                p22a_buckets[7].append(([], [8, 3, cl], [ca], [(3, emit_lk["0"]), (2, emit_lk[""]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
-    # Rule D: Double prefix (و/ف = 7) + لِ (5) + ل (4) + Arabic (وَلِلـ / فَلِلـ)
-    p22a_buckets[7].append(([], [5, 4, 10], [], [(3, lk_strip_sun_sh), (2, emit_lk["0"]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
-    for ca in any_ar_p22a:
-        if ca != 10:
-            p22a_buckets[7].append(([], [5, 4], [ca], [(2, emit_lk["0"]), (1, emit_lk["1"]), (0, emit_lk["1"])]))
-    # Rule E: Single prefix (7=و/ف, 8=ب/ك, 9=أ) + ا (3) + ل (4,5,6) + Arabic
-    for c_pref in (7, 8, 9):
-        for cl in lam_any:
-            p22a_buckets[c_pref].append(([], [3, cl, 10], [], [(3, lk_strip_sun_sh), (2, emit_lk["0"]), (1, emit_lk[""]), (0, emit_lk["1"])]))
-            for ca in any_ar_p22a:
-                if ca != 10:
-                    p22a_buckets[c_pref].append(([], [3, cl], [ca], [(2, emit_lk["0"]), (1, emit_lk[""]), (0, emit_lk["1"])]))
-    # Rule F: Single prefix لِ (5) + ل (4) + Arabic (لِلـ)
-    p22a_buckets[5].append(([], [4, 10], [], [(2, lk_strip_sun_sh), (1, emit_lk["0"]), (0, emit_lk["1"])]))
-    for ca in any_ar_p22a:
-        if ca != 10:
-            p22a_buckets[5].append(([], [4], [ca], [(1, emit_lk["0"]), (0, emit_lk["1"])]))
+    for c_pref in (*one_prefix_cls, 5, 13):
+        p22a_buckets[c_pref].append(([1], [], [], []))  # ignore mid-word!
+    add_al(1, [], ("1",), False)
+    add_al(2, [], ("",), False)
+    for c0, c1 in prefix_pairs:
+        add_al(c0, [c1, 3], ("1", "1", ""), True)        # وَبِالـ, أَبِالـ, لَكَالـ
+    for c_pref in one_prefix_cls:
+        add_al(c_pref, [3], ("1", ""), True)             # وَالـ, بِالـ, أَالـ
+    # للـ, وَللـ, with لِ or لَ. After لَ, a bare ل before a long ا belongs to the word (لَلانَ)
+    p22a_buckets[13].append(([], [4], [2], []))
+    for c_pref in (7, 15):
+        p22a_buckets[c_pref].append(([], [13, 4], [2], []))
+    for c_li in (5, 13):
+        add_al(c_li, [], ("1",), False)
+        for c_pref in (7, 15):
+            add_al(c_pref, [c_li], ("1", "1"), False)
 
-    st_p22a = build_chunked_chain_subtables(gmap, p22a_cls, p22a_bt, p22a_la, p22a_buckets)
+    st_p22a = build_chunked_chain_subtables(gmap, p22a_cls, p22_bt, p22a_la, p22a_buckets)
     add_ccmp(wrap_extension_lookup(st_p22a, flags=IGNORE_MARKS))
 
     # --- Pass 2.2b: Non-الـ Hamzat Wasl (standalone ALIF_WASL_* + prefixed {وَ,فَ,لَ,بِ,كَ}+ا+wasl) ---
@@ -1107,31 +1179,34 @@ def compile_poetry_font():
     # Now emit remaining non-الـ ALIF_WASL_START -> 1 and ALIF_WASL_MID -> DONE_WASL_A + NOOP!
     add_ccmp(make_mult_lookup({ALIF_WASL_START: [DONE[alif_li], B1], ALIF_WASL_MID: [DONE_WASL_A, NOOP]}, flags=IGNORE_MARKS))
 
-    # Prefixed non-الـ hamzat wasl: word-start {و/ف/ل/ب/ك with VOWEL} + ا (bare/fat/dam/kas) + (sukun/shadda C1 OR bare C1 not before madd)
-    p22b_inp = {}
+    # Prefixed non-الـ hamzat wasl: one or two prefixes with their vowels (وَ, بِ, وَبِ, أَفَ, لَبِ) + ا + a sakin letter
+    p22b_inp = {T[TAG_FATHA][LETTER_TO_IDX["أ"]]: 4}
     for ch in ("و", "ف", "ل", "ب", "ك"):
         li = LETTER_TO_IDX[ch]
         for ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA):
-            p22b_inp[T[ti][li]] = 1
+            p22b_inp[T[ti][li]] = 3 if ch in ("و", "ف") else 1
+    p22b_inp[T[TAG_FATHA][lam_li]] = 5
+    for ti in (TAG_DAMMA, TAG_KASRA):
+        p22b_inp[T[ti][lam_li]] = 6
     for ti in (TAG_BARE, TAG_FATHA, TAG_DAMMA, TAG_KASRA):
         p22b_inp[T[ti][alif_li]] = 2
     p22b_bt = {g: 1 for g in all_T_glyphs}
     for g in DONE + [DONE_WASL_A]:
         p22b_bt[g] = 1
-    # LookAhead for C1 and C2 (reuse p20_la logic!)
-    p22b_la = dict(p20_la)
-    for g in DONE + [DONE_WASL_A]:
-        p22b_la[g] = 6
+    one_prefix = [([], [2], la, act_list("1", "")) for la in sakin_start]
+
+    def two_prefixes(*second):
+        return [([], [c, 2], la, act_list("1", "1", "")) for c in second for la in sakin_start]
+
+    not_word_start = ([1], [], [], [])
     p22b_rules = {
-        1: [
-            ([1], [], [], []),  # ignore if preceded by Arabic letter (not word start!)
-            # C1 is sukun/shadda (class 1 or 3) + any Arabic (1..6) -> prefix emits 1, ا emits ""!
-            *[([], [2], [c1, c2], [(1, emit_lk[""]), (0, emit_lk["1"])]) for c1 in (1, 3) for c2 in (1, 2, 3, 4, 5, 6)],
-            # C1 is bare non-madd (class 4) + non-madd C2 (1,2,3,4,6) -> prefix emits 1, ا emits ""!
-            *[([], [2], [4, c2], [(1, emit_lk[""]), (0, emit_lk["1"])]) for c2 in (1, 2, 3, 4, 6)],
-        ]
+        1: [not_word_start, *one_prefix],                          # ب/ك
+        3: [not_word_start, *two_prefixes(1, 5, 6), *one_prefix],  # و/ف
+        4: [not_word_start, *two_prefixes(1, 3)],                  # أَ
+        5: [not_word_start, *two_prefixes(1), *one_prefix],        # لَ
+        6: [not_word_start, *one_prefix],                          # لِ
     }
-    st_p22b = make_chain_fmt2_subtable(gmap, p22b_inp, p22b_bt, p22b_la, p22b_rules, list(p22b_inp.keys()))
+    st_p22b = make_chain_fmt2_subtable(gmap, p22b_inp, p22b_bt, wasl_la, p22b_rules, list(p22b_inp.keys()))
     add_ccmp(wrap_extension_lookup([st_p22b], flags=IGNORE_MARKS))
 
     # -----------------------------------------------------------------------
@@ -1177,7 +1252,7 @@ def compile_poetry_font():
         for li in range(36):
             g = T[ti][li]
             if li == waw_li:
-                p23_bt[g] = 1
+                p23_bt[g] = 3 if ti in (TAG_FATHA, TAG_SHADDA) else 1  # the dual دَعَوَا ends in a long ا
             elif ti in (TAG_TAN_F, TAG_SH_TAN):
                 p23_bt[g] = 2
             else:
@@ -1269,6 +1344,16 @@ def compile_poetry_font():
     # PASS 2.4: Bare Consonant Rules + Silent Plural/Tanween Alif + التقاء الساكنين [IGNORE_MARKS]
     #   Run bare-consonant lookahead checks FIRST (while IS_MADD & اً/ىً are still intact!)
     # -----------------------------------------------------------------------
+    # 2.4-: no word starts with a sakin -> a BARE first letter is '1' (لأَهلِ). ا and آ have their own rules.
+    any_letter = {g: 1 for g in list(all_temp_to_li) + DONE + [DONE_WASL_A]}
+    first_bare = {T[TAG_BARE][li]: 1 for li in range(36) if ARABIC_LETTERS[li] not in ("ا", "آ")}
+    st_first = make_chain_fmt2_subtable(
+        gmap, first_bare, any_letter, any_letter,
+        {1: [([1], [], [], []), ([], [], [1], [(0, emit_lk["1"])])]},
+        list(first_bare),
+    )
+    add_ccmp(wrap_extension_lookup([st_first], flags=IGNORE_MARKS))
+
     # 2.4a: BARE consonant -> emit '1' if:
     #   - followed by IS_MADD (داراً, يَقولُ, فِلَسطينُ, وَما, وَلاَ)
     #   - followed by word-end Al-Diwan اً or ىً (داراً, حِمىً, فَتىً)
@@ -1281,10 +1366,13 @@ def compile_poetry_font():
     for li in range(36):
         ch = ARABIC_LETTERS[li]
         p24a_inp[T[TAG_BARE][li]] = 2 if ch in ("ا", "ى") else 1
-        p24a_inp[T[TAG_SUKUN][li]] = 3
+        p24a_inp[T[TAG_SUKUN][li]] = 4 if li == waw_li else 3
 
     p24a_bt = {g: 1 for g in madd_set}  # 1 = preceded by IS_MADD
     p24a_bt[T[TAG_BARE][waw_li]] = 2    # 2 = preceded by و (for plural وا check on class 2!)
+    p24a_bt[T[TAG_SUKUN][waw_li]] = 2   #     (رَمَوْا)
+    p24a_bt[T[TAG_DAMMA][waw_li]] = 2   #     (رَمَوُا)
+    p24a_bt[DONE[waw_li]] = 2           #     (رَمَوُا before hamzat wasl)
     p24a_bt[MADD_W] = 3                 # 3 = preceded by MADD_W (both madd AND و!)
     for li in range(36):
         p24a_bt[T[TAG_TAN_F][li]] = 4   # 4 = preceded by TAN_F (for trailing silent ا/ى!)
@@ -1311,10 +1399,12 @@ def compile_poetry_font():
                 p24a_la[g] = 4
     for g in DONE + [DONE_WASL_A]:
         p24a_la[g] = 4
+    p24a_la[T[TAG_BARE][alif_li]] = 7  # bare ا (for plural ـوا)
     p24a_la[SP_WORD] = 5
     p24a_la[DONE_WASL_A] = 6  # Note: DONE_WASL_A is only at word start after SP_WORD!
+    p24a_la[BIN_B] = 6        # (بْ can also be inside a word)
 
-    ar_la_24a = (1, 2, 3, 4)
+    ar_la_24a = (1, 2, 3, 4, 6, 7)
     p24a_rules = {
         # Class 1: BARE non-ا/ى consonant
         1: [
@@ -1342,6 +1432,11 @@ def compile_poetry_font():
         3: [
             ([], [], [5, 6], [(0, emit_lk["1"])]),
         ],
+        # Class 4: SUKUN و, also before the silent plural ا (رَمَوا القَومَ -> رَمَوُ لقَومَ)
+        4: [
+            ([], [], [5, 6], [(0, emit_lk["1"])]),
+            ([], [], [7, 5, 6], [(0, emit_lk["1"])]),
+        ],
     }
     # Note: in class 2, lk_emit_pl_a only maps bare ا, not bare ى (if ى after و at word end, it's already MADD_Y_MAQ!)
     st_p24a = make_chain_fmt2_subtable(gmap, p24a_inp, p24a_bt, p24a_la, p24a_rules, list(p24a_inp.keys()))
@@ -1366,7 +1461,7 @@ def compile_poetry_font():
     p24b_la = {g: 1 for g in all_T_glyphs + madd_set + DONE}
     p24b_la[DONE_PLURAL_A] = 2
     p24b_la[SP_WORD] = 3
-    p24b_la[DONE_WASL_A] = 4
+    p24b_la[DONE_WASL_A] = p24b_la[BIN_B] = 4
     # Also trailing silent DONE[alif/ymaq] after TAN_F (dar+an+a before wasl!)
     p24b_la[DONE[alif_li]] = 5
     p24b_la[DONE[ymaq_li]] = 5
@@ -1374,13 +1469,13 @@ def compile_poetry_font():
     p24b_rules = {
         # Class 1: Al-Diwan اً (only when preceded by Arabic & at word-end!)
         1: [
-            ([1], [], [1], []),  # mid-word? skip
+            *([([1], [], [c], []) for c in (1, 4)]),  # mid-word? skip
             ([1], [], [3, 4], [(0, lk_emit_tana_1)]),  # before wasl -> 1!
             ([1], [], [], [(0, lk_emit_tana_0)]),      # normal -> 0!
         ],
         # Class 2: Al-Diwan ىً
         2: [
-            ([1], [], [1], []),
+            *([([1], [], [c], []) for c in (1, 4)]),
             ([1], [], [3, 4], [(0, lk_emit_tany_1)]),
             ([1], [], [], [(0, lk_emit_tany_0)]),
         ],
@@ -1416,7 +1511,7 @@ def compile_poetry_font():
     #       - Followed by [SP_WORD, DONE_WASL_A] -> before wasl, normal '1' (skip)
     #       - Followed by SP_WORD -> mid-line word-end! Emit `b1_ha` (Pass 2.6 saturates if prev bit == 1!)
     #       - Else (hemistich end!) -> Emit `NOOP, HE_HA`!
-    #   - م (DAMMA) preceded by ه/ك/ت:
+    #   - م (DAMMA) preceded by هُ/هِ/كُ/تُ:
     #       - Followed by Arabic -> mid-word, skip
     #       - Followed by [SP_WORD, DONE_WASL_A] -> before wasl, skip
     #       - Followed by SP_WORD -> mid-line plural mim! Emit `10` (`إشباع ميم الجمع`)!
@@ -1425,12 +1520,11 @@ def compile_poetry_font():
         T[TAG_KASRA][ha_li]: 1,
         T[TAG_DAMMA][mim_li]: 2,
     }
-    hkt_lis = {LETTER_TO_IDX["ه"], LETTER_TO_IDX["ك"], LETTER_TO_IDX["ت"]}
-    p25a_bt = {}
-    for g, li in all_temp_to_li.items():
-        p25a_bt[g] = 2 if li in hkt_lis else 1
-    for li in range(36):
-        p25a_bt[DONE[li]] = 2 if li in hkt_lis else 1
+    # Plural ـهُم/ـهِم/ـكُم/ـتُم only: the م of الحاكِمُ or حُكمُ belongs to the word
+    p25a_bt = {g: 1 for g in list(all_temp_to_li) + DONE}
+    for ch in ("ه", "ك", "ت"):
+        p25a_bt[T[TAG_DAMMA][LETTER_TO_IDX[ch]]] = 2
+    p25a_bt[T[TAG_KASRA][ha_li]] = 2
     for g in (DONE_WASL_A, DONE_PLURAL_A, DONE_TAN_ALIF, DONE_TAN_YMAQ):
         p25a_bt[g] = 1
 
@@ -1438,12 +1532,12 @@ def compile_poetry_font():
     for g in DONE + [DONE_PLURAL_A, DONE_TAN_ALIF, DONE_TAN_YMAQ]:
         p25a_la[g] = 1
     p25a_la[SP_WORD] = 2
-    p25a_la[DONE_WASL_A] = 3
+    p25a_la[DONE_WASL_A] = p25a_la[BIN_B] = 3
 
     p25a_rules = {
         # هُ / هِ
         1: [
-            ([], [], [1], []),                          # mid-word -> normal
+            *([([], [], [c], []) for c in (1, 3)]),     # mid-word -> normal
             ([], [], [2, 3], []),                       # before wasl -> normal '1'
             ([1], [], [2], [(0, emit_lk["b1_ha"])]),    # mid-line after Arabic -> b1_ha
             ([2], [], [2], [(0, emit_lk["b1_ha"])]),
@@ -1452,7 +1546,7 @@ def compile_poetry_font():
         ],
         # مُ (plural mim)
         2: [
-            ([], [], [1], []),                          # mid-word -> normal
+            *([([], [], [c], []) for c in (1, 3)]),     # mid-word -> normal
             ([], [], [2, 3], []),                       # before wasl -> normal '1'
             ([2], [], [2], [(0, emit_lk["10"])]),       # mid-line after ه/ك/ت -> 10!
         ],
