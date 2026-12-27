@@ -801,7 +801,7 @@ def build_submeter_languages() -> dict[str, set[str]]:
 
     MUSTAF_HASHW = ["1010110", "110110", "101110"]
     MUSTAF_RAJAZ = ["1010110", "110110", "101110", "11110"]  # سالم + مخبون + مطوي + مخبول (الخبل في الرجز)
-    MUSTAF_KHAFIF = ["1010110", "110110"]
+    MUSTAF_KHAFIF = ["1010110", "110110", "101011"]  # سالم + مخبون + مكفوف (الكف صالح: العقد الفريد ٦/٣١٩، ٣٢١)
 
     FAILATUN_HASHW = ["1011010", "111010"]
     FAILATUN_KAFF = [*FAILATUN_HASHW, "101101"]  # سالم + مخبون + مكفوف (الكف صالح: أهدى سبيل ص ٣٢)
@@ -876,10 +876,10 @@ def build_submeter_languages() -> dict[str, set[str]]:
     add("munsarih_manhuk", [MUSTAF_HASHW], {"mawquf": ["1010100"], "makshuf": ["101010"]})
 
     # 11. الخفيف (تام vs مجزوء)
-    add("khafif_tam", [FAILATUN_HASHW, MUSTAF_KHAFIF], {
+    add("khafif_tam", [FAILATUN_KAFF, MUSTAF_KHAFIF], {
         "sahih": ["1011010", "111010"], "mushaath": ["101010"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100"],
-    })
-    add("khafif_majzu", [FAILATUN_HASHW], {"sahih": ["1010110", "110110"], "maqtu": ["11010", "101010"]})
+    }, expand_with_muaqabah)
+    add("khafif_majzu", [FAILATUN_KAFF], {"sahih": ["1010110", "110110"], "maqtu": ["11010", "101010"]}, expand_with_muaqabah)
 
     # 12. المضارع
     add("mudari", [["1101010", "110110", "110101"]], {"sahih": ["1011010", "101101"]})
@@ -889,7 +889,7 @@ def build_submeter_languages() -> dict[str, set[str]]:
     M["muqtadab_mash:mahdhuf"] = {"10110110", "11010110", "110110110"}
 
     # 14. المجتث
-    add("mujtath", [MUSTAF_KHAFIF], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]})
+    add("mujtath", [["1010110", "110110"]], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]})
 
     # 15. المتقارب (تام vs مجزوء)
     add("mutaqarib_tam", [FAULUN_HASHW] * 3, {"sahih": ["11010", "1100", "110"], "abtar": ["10"]})
