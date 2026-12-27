@@ -777,6 +777,16 @@ def expand_patterns(feet_choices: list[list[str]]) -> set[str]:
     return {"".join(combo) for combo in itertools.product(*feet_choices)}
 
 
+def expand_with_muaqabah(feet_choices: list[list[str]]) -> set[str]:
+    """Like expand_patterns, but a foot that lost its last sakin (الكف) is never followed by one that lost its
+    second (الخبن). In the meters of al-muaqabah the first ends on a vowel and the second begins with two."""
+    return {
+        "".join(combo)
+        for combo in itertools.product(*feet_choices)
+        if not any(a.endswith("1") and b.startswith("11") for a, b in zip(combo, combo[1:]))
+    }
+
+
 def build_submeter_languages() -> dict[str, set[str]]:
     """Build canonical exact hemistich bit-string sets per (meter, form, ending)."""
     M: dict[str, set[str]] = defaultdict(set)
@@ -793,14 +803,15 @@ def build_submeter_languages() -> dict[str, set[str]]:
     MUSTAF_KHAFIF = ["1010110", "110110"]
 
     FAILATUN_HASHW = ["1011010", "111010"]
+    FAILATUN_KAFF = [*FAILATUN_HASHW, "101101"]  # سالم + مخبون + مكفوف (الكف صالح: أهدى سبيل ص ٣٢)
 
     MUFAALATUN_HASHW = ["1101110", "1101010"]
     MUTAFAILUN_HASHW = ["1110110", "1010110"]
     MAFULATU_HASHW = ["1010101", "101101", "110101"]
 
-    def add(form: str, hashw: list[list[str]], endings: dict[str, list[str]]):
+    def add(form: str, hashw: list[list[str]], endings: dict[str, list[str]], expand=expand_patterns):
         for name, shapes in endings.items():
-            M[f"{form}:{name}"] = expand_patterns([*hashw, shapes])
+            M[f"{form}:{name}"] = expand([*hashw, shapes])
 
     # 1. الطويل
     add("tawil", [FAULUN_HASHW, MAFAILUN_TAWIL, FAULUN_HASHW], {
@@ -808,9 +819,9 @@ def build_submeter_languages() -> dict[str, set[str]]:
     })
 
     # 2. المديد
-    add("madid", [FAILATUN_HASHW, FAILUN_HASHW], {
+    add("madid", [FAILATUN_KAFF, FAILUN_HASHW], {
         "sahih": ["1011010", "111010"], "mahdhuf": ["10110"], "makhbun": ["1110"], "abtar": ["1010"], "maqsur": ["101100"],
-    })
+    }, expand_with_muaqabah)
 
     # 3. البسيط (تام vs مجزوء/مخلع)
     add("basit_tam", [MUSTAF_HASHW, FAILUN_HASHW, MUSTAF_HASHW], {
