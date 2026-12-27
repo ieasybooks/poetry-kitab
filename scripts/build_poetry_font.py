@@ -1833,9 +1833,9 @@ def compile_poetry_font():
                 # Determine which half is more likely the broken shortened half:
                 clash = clashing_half(subs_a, subs_b)
                 forms_a, forms_b = {form_of(x) for x in subs_a}, {form_of(x) for x in subs_b}
-                a_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in forms_a)
-                a_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in forms_a)
-                b_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in forms_b)
+                a_has_majzu = any(x.endswith(("_majzu", "_mash", "_manhuk")) for x in forms_a)
+                a_has_tam = any(not x.endswith(("_majzu", "_mash", "_manhuk")) for x in forms_a)
+                b_has_tam = any(not x.endswith(("_majzu", "_mash", "_manhuk")) for x in forms_b)
                 if clash:
                     # Two halves of one form that only clash over their endings
                     best_a = best_b = METER_TO_IDX[base_meter(clash[0])]

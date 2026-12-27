@@ -79,6 +79,7 @@ SUBMETER_PRIORITY = [
     "mutadarik_majzu",
     "muqtadab",
     "muqtadab_mash",
+    "munsarih_manhuk",
     "mudari",
 ]
 
@@ -135,7 +136,7 @@ def clashing_half(sadr: frozenset[str], ajuz: frozenset[str]) -> tuple[str, str]
 
 def base_meter(sub: str) -> str:
     form = form_of(sub)
-    for suffix in ("_tam", "_majzu", "_mash"):
+    for suffix in ("_tam", "_majzu", "_mash", "_manhuk"):
         if form.endswith(suffix):
             return form[: -len(suffix)]
     return form
@@ -870,6 +871,9 @@ def build_submeter_languages() -> dict[str, set[str]]:
     add("munsarih", [MUSTAF_HASHW, MAFULATU_HASHW], {
         "matwi": ["101110"], "maqtu": ["101010"], "sahih": ["1010110", "110110"],
     })
+
+    # المنهوك: two feet, and no الطي in the second (أهدى سبيل ص ٦٠-٦١)
+    add("munsarih_manhuk", [MUSTAF_HASHW], {"mawquf": ["1010100"], "makshuf": ["101010"]})
 
     # 11. الخفيف (تام vs مجزوء)
     add("khafif_tam", [FAILATUN_HASHW, MUSTAF_KHAFIF], {
