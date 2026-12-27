@@ -51,7 +51,9 @@ from arud_engine import (
     SINGLE_LAM_REL,
     SUN_LETTERS,
     base_meter,
+    clashing_half,
     common_submeters,
+    form_of,
     build_exact_dfa,
     build_submeter_languages,
     special_mark_limits,
@@ -230,9 +232,9 @@ def compute_min_depths(dfa) -> list[int]:
 
 def compute_subset_avg_lens(submeter_langs: dict[str, set[str]], dfa) -> dict[int, float]:
     """Average bit-length of valid patterns matching each accept subset ID (used for mismatch side selection).
-    The al-Tawil endings share one average, so splitting them does not change which half is marked."""
+    The endings of a form share one average, so splitting them does not change which half is marked."""
     def whole(subs):
-        return frozenset("tawil" if base_meter(sm) == "tawil" else sm for sm in subs)
+        return frozenset(form_of(sm) for sm in subs)
 
     str_to_subs: dict[str, set[str]] = defaultdict(set)
     for sm, ss in submeter_langs.items():
@@ -1816,9 +1818,9 @@ def compile_poetry_font():
     n_compat = n_mismatch = 0
     for sid_a in range(1, n_subsets + 1):
         subs_a = dfa.subset_list[sid_a - 1]
-        best_a = METER_TO_IDX[dfa.best_single_meter(subs_a)]
         for sid_b in range(1, n_subsets + 1):
             subs_b = dfa.subset_list[sid_b - 1]
+            best_a = METER_TO_IDX[dfa.best_single_meter(subs_a)]
             best_b = METER_TO_IDX[dfa.best_single_meter(subs_b)]
             common = common_submeters(subs_a, subs_b)
             if common:
@@ -1829,13 +1831,18 @@ def compile_poetry_font():
             else:
                 # Incompatible pair (e.g. kamil_tam vs kamil_majzu, or basit_tam vs sari)!
                 # Determine which half is more likely the broken shortened half:
-                a_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in subs_a)
-                b_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in subs_b)
-                a_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in subs_a)
-                b_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in subs_b)
-                # Two al-Tawil halves only clash over the sadr's ending, so the sadr is at fault
-                sadr_ending = METERS_LIST[best_a] == METERS_LIST[best_b] == "tawil"
-                if sadr_ending or (a_has_majzu and not a_has_tam and b_has_tam) or (avg_lens[sid_a] + 2.0 <= avg_lens[sid_b]):
+                clash = clashing_half(subs_a, subs_b)
+                forms_a, forms_b = {form_of(x) for x in subs_a}, {form_of(x) for x in subs_b}
+                a_has_majzu = any(x.endswith(("_majzu", "_mash")) for x in forms_a)
+                a_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in forms_a)
+                b_has_tam = any(not x.endswith(("_majzu", "_mash")) for x in forms_b)
+                if clash:
+                    # Two halves of one form that only clash over their endings
+                    best_a = best_b = METER_TO_IDX[base_meter(clash[0])]
+                    sadr_broken = clash[1] == "sadr"
+                else:
+                    sadr_broken = (a_has_majzu and not a_has_tam and b_has_tam) or (avg_lens[sid_a] + 2.0 <= avg_lens[sid_b])
+                if sadr_broken:
                     # Sadr is the broken shortened half!
                     p4_buckets[sid_a].append(([], [c_sep, sid_b], [], [(2, res_to_m_lk[best_b]), (0, lk_sub_to_brk)]))
                 else:

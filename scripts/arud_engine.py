@@ -56,8 +56,6 @@ METER_EN_TO_AR = {
 # Each sub-meter name is "<meter>" or "<meter>_tam" / "<meter>_majzu".
 SUBMETER_PRIORITY = [
     "tawil",
-    "tawil_sahih",
-    "tawil_maqsur",
     "basit_tam",
     "basit_majzu",
     "rajaz_tam",
@@ -85,29 +83,62 @@ SUBMETER_PRIORITY = [
 ]
 
 
-# Endings an ajuz may take besides the sadr's own. The sadr of al-Tawil ends in مفاعلن, and the ajuz may
-# then end in مفاعيلن. A sadr ending in مفاعيلن needs an ajuz that ends the same way (التصريع).
-# مفاعيلْ is also what مفاعيلن looks like when its last vowel is not typed, so it is never flagged.
-AJUZ_ALSO_ALLOWS = {
-    "tawil": {"tawil_sahih", "tawil_maqsur"},
-    "tawil_sahih": {"tawil_maqsur"},
-    "tawil_maqsur": {"tawil", "tawil_sahih"},
+# A sub-meter is written "<form>:<ending>", e.g. "basit_tam:makhbun".
+# For each form: the endings its arud may take, and the adrub each of them goes with (ميزان الذهب، الهاشمي).
+# Besides these, both halves may always end the same way (التصريع), whatever the ending is.
+AARID = {
+    "tawil": {"maqbud": "maqbud sahih mahdhuf maqsur"},
+    "madid": {"mahdhuf": "maqsur mahdhuf abtar", "makhbun": "makhbun abtar"},
+    "basit_tam": {"makhbun": "makhbun maqtu"},
+    "basit_majzu": {"sahih": "sahih mudhayyal maqtu", "maqtu": "maqtu sahih"},
+    "kamil_tam": {"sahih": "sahih maqtu mudmar", "ahadhdh": "ahadhdh mudmar"},
+    "kamil_majzu": {"sahih": "sahih muraffal mudhayyal maqtu"},
+    "hazaj": {"sahih": "sahih mahdhuf maqsur"},
+    "rajaz_tam": {"sahih": "sahih maqtu"},
+    "rajaz_majzu": {"sahih": "sahih maqtu", "maqtu": "sahih"},  # maqtu/sahih: al-musammat (مثلث قطرب)
+    "ramal_tam": {"mahdhuf": "sahih maqsur mahdhuf", "sahih": "mahdhuf", "maqsur": "mahdhuf"},  # last two: al-muwashshah
+    "ramal_majzu": {"sahih": "sahih musabbagh mahdhuf maqsur"},
+    "sari": {"makshuf": "makshuf mawquf aslam", "makhbul": "makhbul aslam"},
+    "munsarih": {"sahih": "matwi maqtu", "matwi": "matwi maqtu"},
+    "khafif_tam": {"sahih": "sahih mushaath mahdhuf maqsur", "mushaath": "sahih"},
+    "khafif_majzu": {"sahih": "sahih maqtu"},
+    "mutaqarib_tam": {"sahih": "sahih abtar"},
+    "mutaqarib_majzu": {"mahdhuf": "mahdhuf abtar"},
+    "mutadarik_majzu": {"sahih": "sahih muraffal mudhayyal"},
 }
+NO_TASRI = {"munsarih:sahih"}  # the darb of al-Munsarih is never مستفعلن
+
+
+def form_of(sub: str) -> str:
+    return sub.partition(":")[0]
 
 
 def common_submeters(sadr: frozenset[str], ajuz: frozenset[str]) -> frozenset[str]:
     """Sub-meters of the ajuz that can follow this sadr."""
-    allowed = set(sadr)
+    allowed = set(sadr) - NO_TASRI
     for sub in sadr:
-        allowed |= AJUZ_ALSO_ALLOWS.get(sub, set())
+        form, _, arud = sub.partition(":")
+        allowed |= {f"{form}:{darb}" for darb in AARID.get(form, {}).get(arud, "").split()}
     return frozenset(allowed & ajuz)
 
 
+def clashing_half(sadr: frozenset[str], ajuz: frozenset[str]) -> tuple[str, str] | None:
+    """(form, half at fault) for two halves of one form whose endings do not go together.
+    The sadr is at fault when the form has no arud with its ending; otherwise the ajuz is."""
+    shared = {form_of(sub) for sub in sadr} & {form_of(sub) for sub in ajuz}
+    for form in SUBMETER_PRIORITY:
+        if form in shared:
+            is_arud = any(form_of(sub) == form and sub.partition(":")[2] in AARID.get(form, {}) for sub in sadr)
+            return form, "ajuz" if is_arud and form != "tawil" else "sadr"
+    return None
+
+
 def base_meter(sub: str) -> str:
-    for suffix in ("_tam", "_majzu", "_mash", "_sahih", "_maqsur"):
-        if sub.endswith(suffix):
-            return sub[: -len(suffix)]
-    return sub
+    form = form_of(sub)
+    for suffix in ("_tam", "_majzu", "_mash"):
+        if form.endswith(suffix):
+            return form[: -len(suffix)]
+    return form
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +778,7 @@ def expand_patterns(feet_choices: list[list[str]]) -> set[str]:
 
 
 def build_submeter_languages() -> dict[str, set[str]]:
-    """Build canonical exact hemistich bit-string sets per (meter, form)."""
+    """Build canonical exact hemistich bit-string sets per (meter, form, ending)."""
     M: dict[str, set[str]] = defaultdict(set)
 
     FAULUN_HASHW = ["11010", "1101"]
@@ -767,151 +798,93 @@ def build_submeter_languages() -> dict[str, set[str]]:
     MUTAFAILUN_HASHW = ["1110110", "1010110"]
     MAFULATU_HASHW = ["1010101", "101101", "110101"]
 
+    def add(form: str, hashw: list[list[str]], endings: dict[str, list[str]]):
+        for name, shapes in endings.items():
+            M[f"{form}:{name}"] = expand_patterns([*hashw, shapes])
+
     # 1. الطويل
-    TAWIL_HASHW = [FAULUN_HASHW, MAFAILUN_TAWIL, FAULUN_HASHW]
-    M["tawil"] = expand_patterns(TAWIL_HASHW + [["110110", "11010"]])
-    M["tawil_sahih"] = expand_patterns(TAWIL_HASHW + [["1101010"]])  # ends in مفاعيلن
-    M["tawil_maqsur"] = expand_patterns(TAWIL_HASHW + [["110100"]])  # ends in مفاعيلْ
+    add("tawil", [FAULUN_HASHW, MAFAILUN_TAWIL, FAULUN_HASHW], {
+        "maqbud": ["110110"], "sahih": ["1101010"], "mahdhuf": ["11010"], "maqsur": ["110100"],
+    })
 
     # 2. المديد
-    M["madid"] = expand_patterns([
-        FAILATUN_HASHW,
-        FAILUN_HASHW,
-        ["1011010", "111010", "10110", "1110", "1010", "101100"],
-    ])
+    add("madid", [FAILATUN_HASHW, FAILUN_HASHW], {
+        "sahih": ["1011010", "111010"], "mahdhuf": ["10110"], "makhbun": ["1110"], "abtar": ["1010"], "maqsur": ["101100"],
+    })
 
     # 3. البسيط (تام vs مجزوء/مخلع)
-    M["basit_tam"] = expand_patterns([
-        MUSTAF_HASHW,
-        FAILUN_HASHW,
-        MUSTAF_HASHW,
-        ["1110", "1010", "10110"],
-    ])
-    M["basit_majzu"] = expand_patterns([
-        MUSTAF_HASHW,
-        FAILUN_HASHW,
-        ["1010110", "110110", "101010", "11010", "10101100"],
-    ])
+    add("basit_tam", [MUSTAF_HASHW, FAILUN_HASHW, MUSTAF_HASHW], {
+        "makhbun": ["1110"], "maqtu": ["1010"], "sahih": ["10110"],
+    })
+    add("basit_majzu", [MUSTAF_HASHW, FAILUN_HASHW], {
+        "sahih": ["1010110", "110110"], "maqtu": ["101010", "11010"], "mudhayyal": ["10101100"],
+    })
 
     # 4. الوافر (تام vs مجزوء)
-    M["wafir_tam"] = expand_patterns([
-        MUFAALATUN_HASHW,
-        MUFAALATUN_HASHW,
-        ["11010"],
-    ])
-    M["wafir_majzu"] = expand_patterns([
-        MUFAALATUN_HASHW,
-        ["1101110", "1101010"],
-    ])
+    add("wafir_tam", [MUFAALATUN_HASHW, MUFAALATUN_HASHW], {"maqtuf": ["11010"]})
+    add("wafir_majzu", [MUFAALATUN_HASHW], {"sahih": ["1101110", "1101010"]})
 
     # 5. الكامل (تام vs مجزوء)
-    M["kamil_tam"] = expand_patterns([
-        MUTAFAILUN_HASHW,
-        MUTAFAILUN_HASHW,
-        ["1110110", "1010110", "111010", "101010", "1110", "1010"],
-    ])
-    M["kamil_majzu"] = expand_patterns([
-        MUTAFAILUN_HASHW,
-        ["1110110", "1010110", "111011010", "101011010", "11101100", "10101100", "111010", "101010"],
-    ])
+    add("kamil_tam", [MUTAFAILUN_HASHW, MUTAFAILUN_HASHW], {
+        "sahih": ["1110110", "1010110"], "maqtu": ["111010", "101010"], "ahadhdh": ["1110"], "mudmar": ["1010"],
+    })
+    add("kamil_majzu", [MUTAFAILUN_HASHW], {
+        "sahih": ["1110110", "1010110"], "muraffal": ["111011010", "101011010"],
+        "mudhayyal": ["11101100", "10101100"], "maqtu": ["111010", "101010"],
+    })
 
     # 6. الهزج
-    M["hazaj"] = expand_patterns([
-        MAFAILUN_HAZAJ,
-        ["1101010", "11010", "110100"],
-    ])
+    add("hazaj", [MAFAILUN_HAZAJ], {"sahih": ["1101010"], "mahdhuf": ["11010"], "maqsur": ["110100"]})
 
     # 7. الرجز (تام vs مجزوء)
-    M["rajaz_tam"] = expand_patterns([
-        MUSTAF_RAJAZ,
-        MUSTAF_RAJAZ,
-        ["1010110", "110110", "101110", "101010", "11010"],
-    ])
-    M["rajaz_majzu"] = expand_patterns([
-        MUSTAF_HASHW,
-        ["1010110", "110110", "101110", "101010", "11010"],
-    ])
+    MUSTAF_ENDINGS = {"sahih": ["1010110", "110110", "101110"], "maqtu": ["101010", "11010"]}
+    add("rajaz_tam", [MUSTAF_RAJAZ, MUSTAF_RAJAZ], MUSTAF_ENDINGS)
+    add("rajaz_majzu", [MUSTAF_HASHW], MUSTAF_ENDINGS)
 
     # 8. الرمل (تام vs مجزوء)
-    M["ramal_tam"] = expand_patterns([
-        FAILATUN_HASHW,
-        FAILATUN_HASHW,
-        ["1011010", "111010", "10110", "1110", "101100", "11100"],
-    ])
-    M["ramal_majzu"] = expand_patterns([
-        FAILATUN_HASHW,
-        ["1011010", "111010", "10110100", "1110100", "10110", "1110", "101100"],
-    ])
+    add("ramal_tam", [FAILATUN_HASHW, FAILATUN_HASHW], {
+        "sahih": ["1011010", "111010"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100", "11100"],
+    })
+    add("ramal_majzu", [FAILATUN_HASHW], {
+        "sahih": ["1011010", "111010"], "musabbagh": ["10110100", "1110100"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100"],
+    })
 
-    # 9. السريع
-    M["sari"] = expand_patterns([
-        MUSTAF_HASHW,
-        MUSTAF_HASHW,
-        ["10110", "101100", "1110", "1010", "101010", "1010100"],
-    ])
+    # 9. السريع (the last two are المشطور)
+    add("sari", [MUSTAF_HASHW, MUSTAF_HASHW], {
+        "makshuf": ["10110"], "mawquf": ["101100"], "makhbul": ["1110"], "aslam": ["1010"],
+        "mashtur_makshuf": ["101010"], "mashtur_mawquf": ["1010100"],
+    })
 
     # 10. المنسرح
-    M["munsarih"] = expand_patterns([
-        MUSTAF_HASHW,
-        MAFULATU_HASHW,
-        ["101110", "101010", "1010110", "110110"],
-    ])
+    add("munsarih", [MUSTAF_HASHW, MAFULATU_HASHW], {
+        "matwi": ["101110"], "maqtu": ["101010"], "sahih": ["1010110", "110110"],
+    })
 
     # 11. الخفيف (تام vs مجزوء)
-    M["khafif_tam"] = expand_patterns([
-        FAILATUN_HASHW,
-        MUSTAF_KHAFIF,
-        ["1011010", "111010", "101010", "10110", "1110", "101100"],
-    ])
-    M["khafif_majzu"] = expand_patterns([
-        FAILATUN_HASHW,
-        ["1010110", "110110", "11010", "101010"],
-    ])
+    add("khafif_tam", [FAILATUN_HASHW, MUSTAF_KHAFIF], {
+        "sahih": ["1011010", "111010"], "mushaath": ["101010"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100"],
+    })
+    add("khafif_majzu", [FAILATUN_HASHW], {"sahih": ["1010110", "110110"], "maqtu": ["11010", "101010"]})
 
     # 12. المضارع
-    M["mudari"] = expand_patterns([
-        ["1101010", "110110", "110101"],
-        ["1011010", "101101"],
-    ])
+    add("mudari", [["1101010", "110110", "110101"]], {"sahih": ["1011010", "101101"]})
 
     # 13. المقتضب
-    M["muqtadab"] = expand_patterns([
-        MAFULATU_HASHW,
-        ["101110", "1010110", "110110"],
-    ])
-    M["muqtadab_mash"] = {"10110110", "11010110", "110110110"}
+    add("muqtadab", [MAFULATU_HASHW], {"matwi": ["101110", "1010110", "110110"]})
+    M["muqtadab_mash:mahdhuf"] = {"10110110", "11010110", "110110110"}
 
     # 14. المجتث
-    M["mujtath"] = expand_patterns([
-        MUSTAF_KHAFIF,
-        ["1011010", "111010", "101010", "10110"],
-    ])
+    add("mujtath", [MUSTAF_KHAFIF], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]})
 
     # 15. المتقارب (تام vs مجزوء)
-    M["mutaqarib_tam"] = expand_patterns([
-        FAULUN_HASHW,
-        FAULUN_HASHW,
-        FAULUN_HASHW,
-        ["11010", "1100", "110", "10"],
-    ])
-    M["mutaqarib_majzu"] = expand_patterns([
-        FAULUN_HASHW,
-        FAULUN_HASHW,
-        ["110", "10", "11010"],
-    ])
+    add("mutaqarib_tam", [FAULUN_HASHW] * 3, {"sahih": ["11010", "1100", "110"], "abtar": ["10"]})
+    add("mutaqarib_majzu", [FAULUN_HASHW] * 2, {"mahdhuf": ["110"], "abtar": ["10"], "sahih": ["11010"]})
 
     # 16. المتدارك / الخبب (تام vs مجزوء)
-    M["mutadarik_tam"] = expand_patterns([
-        FAILUN_MUTADARIK,
-        FAILUN_MUTADARIK,
-        FAILUN_MUTADARIK,
-        ["10110", "1110", "1010"],
-    ])
-    M["mutadarik_majzu"] = expand_patterns([
-        FAILUN_MUTADARIK,
-        FAILUN_MUTADARIK,
-        ["10110", "1110", "1010", "1011010", "111010", "101100"],
-    ])
+    add("mutadarik_tam", [FAILUN_MUTADARIK] * 3, {"sahih": ["10110", "1110", "1010"]})
+    add("mutadarik_majzu", [FAILUN_MUTADARIK] * 2, {
+        "sahih": ["10110", "1110", "1010"], "muraffal": ["1011010", "111010"], "mudhayyal": ["101100"],
+    })
 
     return M
 
@@ -948,7 +921,7 @@ class ExactMultiMeterDFA:
         if not subs:
             return None
         for sm in SUBMETER_PRIORITY:
-            if sm in subs:
+            if any(form_of(sub) == sm for sub in subs):
                 return base_meter(sm)
         return base_meter(next(iter(subs)))
 
@@ -983,8 +956,9 @@ class ExactMultiMeterDFA:
         common = common_submeters(subs_s, subs_a)
         if common:
             return True, self.best_single_meter(common), None
-        if self.best_single_meter(subs_s) == self.best_single_meter(subs_a) == "tawil":
-            return False, "tawil", "sadr"
+        clash = clashing_half(subs_s, subs_a)
+        if clash:
+            return False, base_meter(clash[0]), clash[1]
         # Both individually match some meter, but NOT the same (meter, form)! E.g., kamil_tam vs kamil_majzu!
         return False, None, "mismatch"
 
