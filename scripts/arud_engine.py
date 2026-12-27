@@ -889,7 +889,7 @@ def build_submeter_languages() -> dict[str, set[str]]:
     M["muqtadab_mash:mahdhuf"] = {"10110110"}  # فاعلن فعل: مال واحتجب
 
     # 14. المجتث
-    add("mujtath", [["1010110", "110110"]], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]})
+    add("mujtath", [MUSTAF_KHAFIF], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]}, expand_with_muaqabah)
 
     # 15. المتقارب (تام vs مجزوء)
     add("mutaqarib_tam", [FAULUN_HASHW] * 3, {"sahih": ["11010", "1100", "110"], "abtar": ["10"]})
