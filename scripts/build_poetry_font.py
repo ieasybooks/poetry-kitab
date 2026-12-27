@@ -715,7 +715,7 @@ def compile_poetry_font():
     # -----------------------------------------------------------------------
     # PASS 2.0: Tag word-start ALIF_WASL_START / ALIF_WASL_MID! [IGNORE_MARKS]
     #   Matches `is_wasl_word(toks)` in arud_engine.py:
-    #     1) word-start ا (bare/fat/kas) + ل + any Arabic letter
+    #     1) word-start ا (bare/fat/kas) + ل + any Arabic letter, or a whole word ال cut off from its noun (المدوّر)
     #     2) word-start ا (bare/fat/dam/kas) + consonant (!= ا,ى) with (sukun or shadda/sh_tan) + any Arabic
     #     3) word-start ا (bare/fat/dam/kas) + bare consonant (!= ا,ى) + non-(bare/suk/fat/tanf ا/ى/و/ي) Arabic
     #   If preceded by SP_WORD -> ALIF_WASL_MID; else (hemistich start) -> ALIF_WASL_START!
@@ -771,6 +771,7 @@ def compile_poetry_font():
                 for c3 in (1, 2, 3, 4, 5, 6):
                     rs.append(([2], [], [c_l, c3], [(0, lk_to_wasl_m)]))
                     rs.append(([], [], [c_l, c3], [(0, lk_to_wasl_s)]))
+            rs.append(([2], [], [1], [(0, lk_to_wasl_m)]))
         # 2) Non-الـ with sukun/shadda C1 (class 3) + any Arabic (1..6)
         for c3 in (1, 2, 3, 4, 5, 6):
             rs.append(([2], [], [3, c3], [(0, lk_to_wasl_m)]))

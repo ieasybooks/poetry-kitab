@@ -419,6 +419,10 @@ def word_to_bits(
             return "100" if is_last_word else "101"
         return "1010" if is_last_word else "101"
 
+    # الـ cut off from its word at the end of a half (المدوّر: أَديمِ ال * أَرضِ): only its sakin ل is heard
+    if bare == "ال" and not is_first_word and toks[0][1] in ("", "\u064e", "\u0650") and toks[1][1] in ("", SUKUN):
+        return "0"
+
     # Special case: أنا (pronoun "I") mid-line -> 11 (short alif in classical poetry)
     # أَنّا (أنَّ + نا) has a shadda and is read in full
     if bare in ("أنا", "وأنا", "فأنا") and not is_last_word and SHADDA not in toks[-2][1]:
