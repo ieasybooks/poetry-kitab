@@ -885,8 +885,8 @@ def build_submeter_languages() -> dict[str, set[str]]:
     add("mudari", [["1101010", "110110", "110101"]], {"sahih": ["1011010", "101101"]})
 
     # 13. المقتضب
-    add("muqtadab", [MAFULATU_HASHW], {"matwi": ["101110", "1010110", "110110"]})
-    M["muqtadab_mash:mahdhuf"] = {"10110110", "11010110", "110110110"}
+    add("muqtadab", [MAFULATU_HASHW], {"matwi": ["101110"]})  # الطي is required (أهدى سبيل ص ٦٦)
+    M["muqtadab_mash:mahdhuf"] = {"10110110"}  # فاعلن فعل: مال واحتجب
 
     # 14. المجتث
     add("mujtath", [["1010110", "110110"]], {"sahih": ["1011010", "111010", "101010"], "mahdhuf": ["10110"]})
