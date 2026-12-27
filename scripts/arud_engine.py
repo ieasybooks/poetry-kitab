@@ -223,7 +223,56 @@ HIDDEN_ALIF_EXACT = {
     "داود": {2: "add0"},
     "طاوس": {2: "add0"},
     "ناوس": {2: "add0"},
+    # Old spelling: an ا dropped from a well-known name (إسحق). Names that would look like another word (ملك) are left out.
+    "إبرهيم": {2: "add0"},
+    "إسمعيل": {2: "add0"},
+    "إسحق": {2: "add0"},
+    "إسرئيل": {2: "add0"},
+    "هرون": {0: "add0"},
+    "سليمن": {3: "add0"},
+    "عثمن": {2: "add0"},
+    "معوية": {1: "add0"},
+    "غطفن": {2: "add0"},
+    "سفين": {2: "add0"},
+    "مرون": {2: "add0"},
+    "خلد": {0: "add0"},
+    "صلح": {0: "add0"},
+    "الحرث": {2: "add0"},
+    "القسم": {2: "add0"},
+    # Old spelling: numbers and other words
+    "ثلث": {1: "add0"},
+    "ثلاثمائة": {5: "silent"},
+    "ثلثمائة": {1: "add0", 4: "silent"},
+    "أربعمائة": {5: "silent"},
+    "خمسمائة": {4: "silent"},
+    "ستمائة": {3: "silent"},
+    "سبعمائة": {4: "silent"},
+    "ثمانمائة": {5: "silent"},
+    "تسعمائة": {4: "silent"},
+    "يابن": {1: "silent"},
+    "يابنة": {1: "silent"},
+    "هأنت": {0: "add0"},
+    "هأنتم": {0: "add0"},
+    "هأنتما": {0: "add0"},
+    "هأنذا": {0: "add0"},
+    "رؤسهم": {1: "add0"},
+    "رؤسنا": {1: "add0"},
+    "رؤسكم": {1: "add0"},
+    "رؤسها": {1: "add0"},
+    "رؤسه": {1: "add0"},
 }
+
+# Old spellings that also come with الـ and للـ
+_WITH_AL = {
+    "ثلثة": 1, "ثلثون": 1, "ثلثين": 1, "ثمنية": 1, "ثمنون": 1, "ثمنين": 1, "ملئكة": 1,
+    "رؤس": 1, "شؤن": 1, "مؤنة": 1, "مسؤل": 2, "مشؤم": 2,
+}  # fmt: skip
+_ONLY_WITH_AL = {"صلحات": 0, "صلحين": 0, "صلحون": 0, "ظلمين": 0, "ظلمون": 0, "كفرين": 0, "كفرون": 0, "خسرين": 0, "خسرون": 0}
+for _word, _pos in _WITH_AL.items():
+    HIDDEN_ALIF_EXACT[_word] = {_pos: "add0"}
+for _word, _pos in (_WITH_AL | _ONLY_WITH_AL).items():
+    for _al in ("ال", "لل"):
+        HIDDEN_ALIF_EXACT[_al + _word] = {_pos + 2: "add0"}
 
 # Words that never take a prefix here
 NO_PREFIX_SPECIAL = {"يس", "طه"}
@@ -248,8 +297,20 @@ def special_mark_limits(base: str) -> list[tuple[int, str]]:
         return [(0, "not kasra"), (1, "not damma")]  # لَكِنَّ, not لَكُنَّ or أَلِكني
     if base.startswith("أول"):
         return [(0, "not fatha")]  # أُولي, not أَولي
-    if base == "هذي":
-        return [(0, "fatha")]  # أَهَذي, not أَهذي (I rave)
+    al = 2 if base[:2] in ("ال", "لل") else 0
+    word = base[al:]
+    if base in ("هذي", "ثلث") or word == "مؤنة":
+        return [(al, "fatha")]  # أَهَذي, not أَهذي (I rave); ثَلَث, not ثُلُث; مَؤُنة, not مُؤنة
+    if word in ("ثلثين", "ثمنين"):
+        return [(al + 2, "not fatha")]  # ثَلَثينَ, not ثُلُثَينِ; ثَمَنينَ, not ثَمَنَينِ
+    if base in ("سفين", "مرون"):
+        return [(2, "fatha")]  # سُفيَن, not سَفين
+    if base in ("خلد", "صلح"):
+        return [(0, "fatha"), (1, "kasra")]  # خَلِد, not خُلد; صَلِح, not أَصلِح
+    if base.startswith("رؤس"):
+        return [(0, "damma")]  # رُؤُس, not أَرؤُس
+    if base in ("الحرث", "القسم") or word in _ONLY_WITH_AL:
+        return [(al + 1, "kasra")]  # الحَرِث, not الحَرث
     return []
 
 
@@ -277,6 +338,13 @@ SINGLE_LAM_REL = tuple(
 )
 
 
+def is_ya_before_hamzah(toks: list[tuple[str, str]]) -> bool:
+    """يا joined to a word that begins with a hamzah, without its ا: يَأَيُّها, يَإِسحَقُ (but not the verb يَأمُرُ)."""
+    if len(toks) < 3 or toks[0] not in (("ي", ""), ("ي", "\u064e")):
+        return False
+    return toks[1][0] == "إ" or toks[1] in (("أ", "\u064e"), ("أ", "\u064f"))
+
+
 def is_prefix_pair(toks: list[tuple[str, str]], after_waw: str) -> bool:
     """Are the first two letters both prefixes: وَبِـ, فَكَـ, or with their vowels typed أَفَـ, أَبِـ, لَبِـ, لَكَـ?"""
     (c0, d0), (c1, d1) = toks[:2]
@@ -302,6 +370,9 @@ def word_to_bits(
     pref_len = split_special_prefix(bare)
     if pref_len >= 0 and marks_fit(bare[pref_len:], toks[pref_len:]):
         special_map = {k + pref_len: v for k, v in HIDDEN_ALIF_EXACT[bare[pref_len:]].items()}
+    elif is_ya_before_hamzah(toks):
+        rest = HIDDEN_ALIF_EXACT.get(bare[1:], {}) if marks_fit(bare[1:], toks[1:]) else {}
+        special_map = {0: "add0"} | {k + 1: v for k, v in rest.items()}
 
     # Special case: الله with its prefixes, اللهم, لله / ولله / فلله
     if bare in ALLAH_WORDS:
@@ -412,7 +483,7 @@ def word_to_bits(
             return False
         c, dj = toks[j]
         if c in ("ا", "ى"):
-            if j == 0 or j == wasl_alif_idx or (al_has_alif and j == al_idx - 1) or (al_before_wasl and j == al_idx + 1):
+            if j == 0 or special_map.get(j) == "silent" or j == wasl_alif_idx or (al_has_alif and j == al_idx - 1) or (al_before_wasl and j == al_idx + 1):
                 return False
             if c == "ا" and j == n - 1 and is_silent_after_waw(j):
                 return False

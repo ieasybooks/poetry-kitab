@@ -798,26 +798,22 @@ def compile_poetry_font():
 
     # Build Input/Context class map for Pass 2.1:
     #   1..36: letter identity (all T[ti][li], except ALIF_WASL_START = 37, ALIF_WASL_MID = 38)
-    #   ه: 39 fatha, 47 damma/kasra, 40 other
+    #   ه: 39 vowel, 40 other
     #   و: 41 vowel, 42 bare/sukun, 48 other      ي: 43 vowel, 44 bare/sukun, 49 other
-    #   Marks that tell two words apart: 45 = نّ (أَنّا, not أَنا), 46 = كُ (لَكُنَّ, not لَكِنَّ), 50 = أَ (أَولي, not أُولي)
+    #   45 = نّ (أَنّا, not أَنا)
     p21_cls = {}
     for ti in range(N_TAGS):
         for li in range(36):
             g = T[ti][li]
             vowelled = ti in (TAG_FATHA, TAG_DAMMA, TAG_KASRA)
             if li == ha_li:
-                p21_cls[g] = 39 if ti == TAG_FATHA else 47 if vowelled else 40
+                p21_cls[g] = 39 if vowelled else 40
             elif li == waw_li:
                 p21_cls[g] = 41 if vowelled else 42 if ti in (TAG_BARE, TAG_SUKUN) else 48
             elif li == ya_li:
                 p21_cls[g] = 43 if vowelled else 44 if ti in (TAG_BARE, TAG_SUKUN) else 49
             elif ARABIC_LETTERS[li] == "ن" and ti in (TAG_SHADDA, TAG_SH_TAN):
                 p21_cls[g] = 45
-            elif ARABIC_LETTERS[li] == "ك" and ti == TAG_DAMMA:
-                p21_cls[g] = 46
-            elif ARABIC_LETTERS[li] == "أ" and ti == TAG_FATHA:
-                p21_cls[g] = 50
             else:
                 p21_cls[g] = 1 + li
     p21_cls[ALIF_WASL_START] = 37
@@ -826,10 +822,10 @@ def compile_poetry_font():
     def ch_classes_p21(ch: str, pos: int = -1, word_len: int = 0) -> list[int]:
         if ch == "ا" and pos == 0:
             return [37, 38, 1 + alif_li]
-        split = {"ه": [39, 47, 40], "و": [41, 42, 48], "ي": [43, 44, 49]}
+        split = {"ه": [39, 40], "و": [41, 42, 48], "ي": [43, 44, 49]}
         if ch in split:
             return split[ch]
-        return [1 + LETTER_TO_IDX[ch]] + {"ن": [45], "ك": [46], "أ": [50]}.get(ch, [])
+        return [1 + LETTER_TO_IDX[ch]] + ([45] if ch == "ن" else [])
 
     # LookAhead: 1 = any Arabic letter, 2 = SP_WORD (used to detect mid-line for أنا!)
     # Backtrack: 3 = و/ف/أ and 4 = ب/ك/ل (possible prefixes), 1 = any other Arabic letter
@@ -889,7 +885,7 @@ def compile_poetry_font():
         def _lillah_acts(combo, w=w):
             off = 0 if w == "لله" else 1
             acts = [] if off == 0 else [(0, emit_lk["1"])]
-            a_end = emit_lk["1"] if combo[off + 2] in (39, 47) else emit_lk["0"]
+            a_end = emit_lk["1"] if combo[off + 2] == 39 else emit_lk["0"]
             acts.extend([(off, emit_lk["10"]), (off + 1, emit_lk["10"]), (off + 2, a_end)])
             return acts
         add_exact_word_rule(w, _lillah_acts)
@@ -927,46 +923,94 @@ def compile_poetry_font():
             return acts + [(alif + 1, emit_lk["01"])]
         add_exact_word_rule(w, _rel_acts)
 
+    st_p21 = build_chunked_chain_subtables(gmap, p21_cls, p21_bt, p21_la, p21_buckets)
+    add_ccmp(wrap_extension_lookup(st_p21, flags=IGNORE_MARKS))
+
+    # 2.1e2: يا joined to a word that begins with a hamzah, without its ا: يَأَيُّها, يَإِسحَقُ (not the verb يَأمُرُ)
+    ya_li_inp = {T[ti][ya_li]: 1 for ti in (TAG_BARE, TAG_FATHA)}
+    ya_la = dict.fromkeys(p21_la, 1)
+    ya_la.pop(SP_WORD)
+    for ti in range(N_TAGS):
+        ya_la[T[ti][LETTER_TO_IDX["إ"]]] = 2
+    for ti in (TAG_FATHA, TAG_DAMMA):
+        ya_la[T[ti][LETTER_TO_IDX["أ"]]] = 2
+    st_ya = make_chain_fmt2_subtable(
+        gmap, ya_li_inp, dict.fromkeys(ya_la, 1), ya_la,
+        {1: [([1], [], [], []), *[([], [], [2, c], [(0, lk_force_10)]) for c in (1, 2)]]},
+        list(ya_li_inp),
+    )
+    add_ccmp(wrap_extension_lookup([st_ya], flags=IGNORE_MARKS))
+
     # 2.1f: Hidden alif / silent waw words. Each word is compiled once; what may stand before it is checked by Backtrack:
     #   nothing, one of و/ف/أ, one of ب/ك/ل, or both in that order (same as `split_special_prefix` in arud_engine.py)
     bad_prefixes = [[1], [3, 1], [3, 3], [3, 4], [4, 1], [4, 4], [4, 3, 1], [4, 3, 3], [4, 3, 4]]  # nearest letter first
-    guarded: set[int] = set()
+    no_prefix = [[1], [3], [4]]
 
-    def _spec_acts_for(word: str):
-        smap, limits = HIDDEN_ALIF_EXACT[word], special_mark_limits(word)
-        excluded = {"not damma": 46, "not fatha": 50}  # "not kasra" has its own subtable below
+    def letter_glyphs(ch: str, first: bool) -> list[str]:
+        gs = [T[ti][LETTER_TO_IDX[ch]] for ti in range(N_TAGS)]
+        return gs + [ALIF_WASL_START, ALIF_WASL_MID] if ch == "ا" and first else gs
 
-        def _acts(combo):
-            for pos, limit in limits:
-                if combo[pos] == excluded.get(limit) or (limit == "fatha" and combo[pos] != 39):
-                    return None
-            return [(pos, lk_force_10 if act == "add0" else lk_force_sil) for pos, act in smap.items()]
+    def add_special_words(words: list[str]):
+        """Words without limits on their marks: one class per letter."""
+        cls, buckets = {}, defaultdict(list)
+        for g, li in all_temp_to_li.items():
+            if g not in FORCE_10 and g not in FORCE_SIL:
+                cls[g] = 1 + li
+        for w in words:
+            c0, *tail = [1 + LETTER_TO_IDX[ch] for ch in w]
+            if c0 not in buckets:
+                buckets[c0] = [(bt, [], [], []) for bt in bad_prefixes]
+            buckets[c0] += [([], tail, [1], []), ([], tail, [], special_acts(w))]
+        return build_chunked_chain_subtables(gmap, cls, p21_bt, p21_la, buckets)
 
-        return _acts
+    def special_acts(word: str):
+        acts = [(pos, lk_force_10 if act == "add0" else lk_force_sil) for pos, act in HIDDEN_ALIF_EXACT[word].items()]
+        return sorted(acts, key=lambda x: -x[0])
 
+    def add_limited_word(word: str):
+        """A word whose marks tell it apart from another word (خَلِد, not خُلد): its own classes, per letter and mark."""
+        tag_of = {"fatha": TAG_FATHA, "damma": TAG_DAMMA, "kasra": TAG_KASRA}
+        named = {}  # letter -> the marks its limits speak about
+        limits = dict(special_mark_limits(word))
+        for pos, limit in limits.items():
+            named.setdefault(word[pos], set()).add(tag_of[limit.removeprefix("not ")])
+        cls, options = {}, {}
+        for ch in dict.fromkeys(word):
+            for tag in [*sorted(named.get(ch, ())), None]:
+                c = len(options) + 1
+                options[ch, tag] = c
+                for g in letter_glyphs(ch, word[0] == ch):
+                    if tag is None or g == T[tag][LETTER_TO_IDX[ch]]:
+                        cls.setdefault(g, c)
+
+        def allowed(pos: int, ch: str) -> list[int]:
+            limit = limits.get(pos)
+            every = {tag: c for (letter, tag), c in options.items() if letter == ch}
+            if limit is None:
+                return list(every.values())
+            tag = tag_of[limit.removeprefix("not ")]
+            return [c for t, c in every.items() if (t == tag) != limit.startswith("not ")]
+
+        rules = defaultdict(list)
+        for c0, *tail in itertools.product(*[allowed(i, ch) for i, ch in enumerate(word)]):
+            if c0 not in rules:
+                rules[c0] = [(bt, [], [], []) for bt in bad_prefixes]
+            rules[c0] += [([], tail, [1], []), ([], tail, [], special_acts(word))]
+        return make_chain_fmt2_subtable(gmap, cls, p21_bt, p21_la, rules, [g for g, c in cls.items() if c in rules])
+
+    by_length = sorted(HIDDEN_ALIF_EXACT.keys() - NO_PREFIX_SPECIAL, key=lambda w: (-len(w), w))
+    limited = [w for w in by_length if special_mark_limits(w)]
+    add_ccmp(wrap_extension_lookup([add_limited_word(w) for w in limited], flags=IGNORE_MARKS))
     for w in sorted(NO_PREFIX_SPECIAL):
-        add_exact_word_rule(w, _spec_acts_for(w))
-    for w in sorted(HIDDEN_ALIF_EXACT.keys() - NO_PREFIX_SPECIAL, key=lambda w: (-len(w), w)):
-        acts_for = _spec_acts_for(w)
-        for combo in itertools.product(*[ch_classes_p21(ch, i, len(w)) for i, ch in enumerate(w)]):
-            acts = acts_for(combo)
-            if acts is None:
-                continue
-            c0, tail = combo[0], list(combo[1:])
-            if c0 not in guarded:
-                guarded.add(c0)
-                p21_buckets[c0].extend((bt, [], [], []) for bt in bad_prefixes)
-            p21_buckets[c0].append(([], tail, [1], []))
-            p21_buckets[c0].append(([], tail, [], sorted(acts, key=lambda x: -x[0])))
-
-    # لِكن (أَلِكني) is not لَكِن: matched first, so no rule below sees it
-    after_li = {T[ti][LETTER_TO_IDX[ch]]: c for c, ch in enumerate("كن", 1) for ti in range(N_TAGS)}
-    li_kasra = T[TAG_KASRA][lam_li]
-    st_not_lakin = make_chain_fmt2_subtable(gmap, {li_kasra: 1}, {}, after_li, {1: [([], [], [1, 2], [])]}, [li_kasra])
-    st_p21 = [st_not_lakin, *build_chunked_chain_subtables(gmap, p21_cls, p21_bt, p21_la, p21_buckets)]
-    add_ccmp(wrap_extension_lookup(st_p21, flags=IGNORE_MARKS))
+        c0, *tail = [1 + LETTER_TO_IDX[ch] for ch in w]
+        only = {g: 1 + li for g, li in all_temp_to_li.items() if g not in FORCE_10 and g not in FORCE_SIL}
+        rules = [*[(bt, [], [], []) for bt in no_prefix], ([], tail, [1], []), ([], tail, [], special_acts(w))]
+        first = [g for g, c in only.items() if c == c0]
+        add_ccmp(wrap_extension_lookup([make_chain_fmt2_subtable(gmap, only, p21_bt, p21_la, {c0: rules}, first)], flags=IGNORE_MARKS))
+    st_p21f = add_special_words([w for w in by_length if w not in limited])
+    add_ccmp(wrap_extension_lookup(st_p21f, flags=IGNORE_MARKS))
     n_special = len(HIDDEN_ALIF_EXACT) + len(SINGLE_LAM_REL) + len(ALLAH_WORDS) + 12
-    print(f"   Pass 2.1 (Special Words): {n_special} words -> {len(st_p21)} subtables")
+    print(f"   Pass 2.1 (Special Words): {n_special} words -> {len(st_p21) + len(limited) + 2 + len(st_p21f)} subtables")
 
     # Pass 2.1g: 55 closed-class Arabic function words when typed 100% BARE (zero user marks)!
     # Upgrades specific TAG_BARE positions -> TAG_FATHA or TAG_SHADDA so subsequent madd & التقاء الساكنين
