@@ -367,13 +367,13 @@ def compile_poetry_font():
         add_glyph(gn, Glyph(), 0, 0, 3)
 
     B0, B1, B1_HA, NOOP = "pk_b0", "pk_b1", "pk_b1_ha", "pk_noop"
-    HE, HE_HA, HE_WY, SEP = "pk_he", "pk_he_ha", "pk_he_wy", "pk_sep"
+    HE, HE_HA, HE_WY, HE_WA, SEP = "pk_he", "pk_he_ha", "pk_he_wy", "pk_he_wa", "pk_sep"
     RES_BRK, RES_SHORT, RES_HIDE = "pk_res_brk", "pk_res_short", "pk_res_hide"
     ERR_FLAG, BLANK = "pk_err", "pk_blank"
     SUB = [""] + [f"pk_sub_{sid}" for sid in range(1, n_subsets + 1)]
     RES_M = [f"pk_res_m_{mi}" for mi in range(len(METERS_LIST))]
 
-    for gn in [B0, B1, B1_HA, NOOP, HE, HE_HA, HE_WY, SEP, RES_BRK, RES_SHORT, RES_HIDE, ERR_FLAG, BLANK] + SUB[1:] + RES_M:
+    for gn in [B0, B1, B1_HA, NOOP, HE, HE_HA, HE_WY, HE_WA, SEP, RES_BRK, RES_SHORT, RES_HIDE, ERR_FLAG, BLANK] + SUB[1:] + RES_M:
         add_glyph(gn, Glyph(), 0, 0, 3)
 
     # --- Add visual COLR v0 Waves & Badges ---
@@ -431,7 +431,7 @@ def compile_poetry_font():
 
     # --- Build GDEF MarkGlyphSetsDef ---
     # MFS 0 (PROSODY_SET): Q + bits + end markers + SEP + results (used by DFA & bit post-passes!)
-    mfs_prosody = Q + [B0, B1, B1_HA, HE, HE_HA, HE_WY, SEP, RES_BRK, RES_SHORT, RES_HIDE] + SUB[1:] + RES_M
+    mfs_prosody = Q + [B0, B1, B1_HA, HE, HE_HA, HE_WY, HE_WA, SEP, RES_BRK, RES_SHORT, RES_HIDE] + SUB[1:] + RES_M
     # MFS 1 (RESULT_SET): ONLY results + SEP (used by two-hemistich compatibility pass!)
     mfs_result = SUB[1:] + [RES_BRK, RES_SHORT, RES_HIDE, SEP] + RES_M
     # MFS 2 (PROP_SET): Q + NOOP + ERR_FLAG + RES_BRK + blockers (SEP, RES_M, RES_HIDE, RES_SHORT, SUB)
@@ -516,6 +516,7 @@ def compile_poetry_font():
         "b1_ha": [B1_HA],
         "he_ha": [NOOP, HE_HA],
         "he_wy": [NOOP, HE_WY],
+        "he_wa": [NOOP, HE_WA],
     }
     emit_lk = {}
     for pat, mks in EMIT_PATTERNS.items():
@@ -670,6 +671,55 @@ def compile_poetry_font():
     mim_li = LETTER_TO_IDX["م"]
 
     # -----------------------------------------------------------------------
+    # PASS 1b2: A last وا without marks [IGNORE_MARKS]
+    #   Exact match to `last_waw_alif` in arud_engine.py! A half can end inside a word (المدوّر), so it is not always a plural.
+    #   Classes of the letters before it: 1 kasra, 2 fatha, 3 shadda, 4 damma, 5 لِ, 6 bare ل, 7 the ا of الـ, 8 other, 9 لْ, 10 sukun
+    # -----------------------------------------------------------------------
+    wa_ctx = {}
+    by_tag = {TAG_KASRA: 1, TAG_FATHA: 2, TAG_SHADDA: 3, TAG_DAMMA: 4, TAG_SUKUN: 10}
+    for ti in range(N_TAGS):
+        for ch, li in LETTER_TO_IDX.items():
+            if ch in ("ا", "ى") and ti != TAG_SHADDA:
+                wa_ctx[T[ti][li]] = 7 if ch == "ا" and ti in (TAG_BARE, TAG_FATHA, TAG_KASRA) else 8
+            elif ch == "ل" and ti in (TAG_KASRA, TAG_BARE, TAG_SUKUN):
+                wa_ctx[T[ti][li]] = {TAG_KASRA: 5, TAG_BARE: 6, TAG_SUKUN: 9}[ti]
+            else:
+                wa_ctx[T[ti][li]] = by_tag.get(ti, 8)
+    wa_la = dict.fromkeys(wa_ctx, 1) | {SP_WORD: 2}
+    wa_inp = {T[TAG_BARE][waw_li]: 1, T[TAG_BARE][alif_li]: 2}
+    for ch, li in LETTER_TO_IDX.items():
+        if ch not in LONG_VOWEL_LETTERS:
+            wa_inp[T[TAG_BARE][li]] = 4 if ch == "ل" else 3
+    lk_waw_fatha = add_helper(make_single_lookup({T[TAG_BARE][waw_li]: T[TAG_FATHA][waw_li]}))
+    al_before = [[6, 7], [6, 5]]  # الوا, لِلوا, nearest letter first
+    plural_or_alif = [[2], *([3, lam, first] for lam in (6, 9) for first in (7, 5))]
+    plural_or_cut = [
+        rule
+        for b in (1, 2, 3, 4, 5)
+        for rule in (([b], [1, 2], [1], []), ([b], [1, 2], [2], []), ([b], [1, 2], [], [(2, emit_lk["he_wa"]), (1, emit_lk[""]), (0, emit_lk[""])]))
+    ]
+    wa_rules = {
+        1: [
+            ([], [2], [1], []),  # more of the word follows
+            *[([c], [2], [], [(0, lk_waw_fatha)]) for c in (1, 5, 9, 10)],
+            *[([*bt, c], [2], [], []) for bt in al_before for c in range(1, 11)],
+            *[(bt, [2], [], [(0, lk_waw_fatha)]) for bt in al_before],
+            ([], [2], [2], []),  # not the end of the half
+            *[(bt, [2], [], [(1, emit_lk["he_ha"]), (0, emit_lk[""])]) for bt in plural_or_alif],
+        ],
+        3: plural_or_cut,
+        4: [
+            ([5], [1, 2], [1], []),
+            *[([5, c], [1, 2], [2], []) for c in range(1, 11)],
+            *[([5, c], [1, 2], [], plural_or_cut[2][3]) for c in range(1, 11)],
+            ([5], [1, 2], [], [(1, lk_waw_fatha)]),
+            *plural_or_cut,
+        ],
+    }
+    st_wa = make_chain_fmt2_subtable(gmap, wa_inp, wa_ctx, wa_la, wa_rules, [g for g, c in wa_inp.items() if c != 2])
+    add_ccmp(wrap_extension_lookup([st_wa], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
     # PASS 1c: Word-final و/ي after a fatha is not a long vowel (لَو, عَينَي, رَمَوا) -> tag it as sukun [USER_DIAC_SET]
     #   Before hamzat wasl a long vowel is dropped, but this و/ي takes a vowel instead (لَوِ اِستَطَعنا, رَمَوُا القَومَ).
     # -----------------------------------------------------------------------
@@ -791,6 +841,38 @@ def compile_poetry_font():
         list(p20_inp.keys())
     )
     add_ccmp(wrap_extension_lookup([st_p20], flags=IGNORE_MARKS))
+
+    # -----------------------------------------------------------------------
+    # PASS 2.0b: A word cut in two at the end of the half (المدوّر) [IGNORE_MARKS]
+    #   Exact match to `cut_after_wasl` and `is_cut_prefixed_al` in arud_engine.py!
+    #   الد * دَهرِ and اِس * تِرجاعُ: only the last letter is heard (not الل * هِ).  بِال * أَنوارِ: the prefix, then a sakin ل.
+    # -----------------------------------------------------------------------
+    cut_inp = {ALIF_WASL_MID: 1, T[TAG_BARE][alif_li]: 2, T[TAG_KASRA][alif_li]: 3, T[TAG_DAMMA][alif_li]: 3}
+    for ch, li in LETTER_TO_IDX.items():
+        if ch not in LONG_VOWEL_LETTERS:
+            for ti in (TAG_BARE, TAG_SUKUN):
+                cut_inp[T[ti][li]] = 4 if ch == "ل" else 5 if ch in SUN_LETTERS else 6
+    cut_inp[T[TAG_KASRA][LETTER_TO_IDX["ب"]]] = 7
+    for ch in "وفك":
+        cut_inp[T[TAG_FATHA][LETTER_TO_IDX[ch]]] = 7
+    cut_bt = dict.fromkeys(all_T_glyphs, 1) | {SP_WORD: 2}
+    cut_la = dict.fromkeys([*all_T_glyphs, SP_WORD], 1)
+
+    def cut_rules(bt: list, tail: list, acts: list) -> list:
+        return [(bt, tail, [1], []), (bt, tail, [], acts)]
+
+    wasl_cut = [rule for c in (5, 6) for rule in cut_rules([2], [c], [(0, lk_to_wasl_m)])]
+    st_cut = make_chain_fmt2_subtable(
+        gmap, cut_inp, cut_bt, cut_la,
+        {
+            1: cut_rules([2], [4, 5], [(2, emit_lk["0"]), (1, emit_lk[""]), (0, emit_lk[""])]),
+            2: wasl_cut,
+            3: wasl_cut,
+            7: [([1], [], [], []), *cut_rules([], [2, 4], [(2, emit_lk["0"]), (1, emit_lk[""]), (0, emit_lk["1"])])],
+        },
+        [g for g, c in cut_inp.items() if c in (1, 2, 3, 7)],
+    )
+    add_ccmp(wrap_extension_lookup([st_cut], flags=IGNORE_MARKS))
 
     # -----------------------------------------------------------------------
     # PASS 2.1: Exact Special Orthographic Words (~90 words) [IGNORE_MARKS]
@@ -1710,7 +1792,7 @@ def compile_poetry_font():
     # 2.6d: Append HE to the last bit of each hemistich (+ ishba B1 -> B1, B0, HE)!
     lk_end_he = add_helper(make_mult_lookup({B0: [B0, HE], B1: [B1, B0, HE]}))
     st_end_he = make_chain_fmt2_subtable(
-        gmap, {B0: 1, B1: 1}, {}, {B0: 1, B1: 1, HE_HA: 1, HE_WY: 1},
+        gmap, {B0: 1, B1: 1}, {}, {B0: 1, B1: 1, HE_HA: 1, HE_WY: 1, HE_WA: 1},
         {1: [([], [], [1], []), ([], [], [], [(0, lk_end_he)])]},
         [B0, B1]
     )
@@ -1790,17 +1872,17 @@ def compile_poetry_font():
     print(f"   Pass 3  ({n_states}-state DFA): {n_states * 2} transitions -> {len(st_dfa)} subtables")
 
     # -----------------------------------------------------------------------
-    # PASS 3b: Terminal Evaluation at HE, HE_HA and HE_WY [FLAG_PROSODY, MFS=0]
-    #   Maps HE / HE_HA / HE_WY -> SUB[sid] | RES_SHORT | RES_BRK!
+    # PASS 3b: Terminal Evaluation at HE, HE_HA, HE_WY and HE_WA [FLAG_PROSODY, MFS=0]
+    #   Maps HE / HE_HA / HE_WY / HE_WA -> SUB[sid] | RES_SHORT | RES_BRK!
     # -----------------------------------------------------------------------
     term_target_lks = {}
     def get_term_lk(target_g: str) -> int:
         if target_g not in term_target_lks:
-            term_target_lks[target_g] = add_helper(make_single_lookup({HE: target_g, HE_HA: target_g, HE_WY: target_g}))
+            term_target_lks[target_g] = add_helper(make_single_lookup(dict.fromkeys((HE, HE_HA, HE_WY, HE_WA), target_g)))
         return term_target_lks[target_g]
 
-    term_inp = {HE: 1, HE_HA: 2, HE_WY: 3}
-    term_buckets = {1: [], 2: [], 3: []}
+    term_inp = {HE: 1, HE_HA: 2, HE_WY: 3, HE_WA: 4}
+    term_buckets = {1: [], 2: [], 3: [], 4: []}
     for s in range(n_states):
         # 1) Normal HE
         subs = dfa.accept_sets[s]
@@ -1823,13 +1905,15 @@ def compile_poetry_font():
         term_buckets[2].append(([s + 1], [], [], [(0, get_term_lk(tgt_ha))]))
 
         # 3) A last و or ي that may be a long vowel or not (HE_WY)
-        if dfa.waw_ya_end_sets[s]:
-            tgt_wy = SUB[dfa.subset_to_id[dfa.waw_ya_end_sets[s]]]
-        elif s10 != dfa.dead_state and min_depths[s] < 6:
-            tgt_wy = RES_SHORT
-        else:
-            tgt_wy = RES_BRK
-        term_buckets[3].append(([s + 1], [], [], [(0, get_term_lk(tgt_wy))]))
+        # 4) A last وا that may be the plural or not (HE_WA)
+        for cls, end_sets in ((3, dfa.waw_ya_end_sets), (4, dfa.waw_alif_end_sets)):
+            if end_sets[s]:
+                tgt = SUB[dfa.subset_to_id[end_sets[s]]]
+            elif s10 != dfa.dead_state and min_depths[s] < 6:
+                tgt = RES_SHORT
+            else:
+                tgt = RES_BRK
+            term_buckets[cls].append(([s + 1], [], [], [(0, get_term_lk(tgt))]))
 
     st_term = build_chunked_chain_subtables(gmap, term_inp, dfa_bt, {}, term_buckets)
     add_ccmp(wrap_extension_lookup(st_term, flags=FLAG_PROSODY, markFilterSet=0))
@@ -1903,7 +1987,7 @@ def compile_poetry_font():
     # -----------------------------------------------------------------------
     # PASS 6: Cleanup all remaining invisible DFA/control marks -> BLANK (except ERR_FLAG, RES_BRK, RES_M!)
     # -----------------------------------------------------------------------
-    clean_marks_map = {g: BLANK for g in Q + [NOOP, SEP, RES_HIDE, B0, B1, B1_HA, HE, HE_HA, HE_WY]}
+    clean_marks_map = {g: BLANK for g in Q + [NOOP, SEP, RES_HIDE, B0, B1, B1_HA, HE, HE_HA, HE_WY, HE_WA]}
     add_ccmp(make_single_lookup(clean_marks_map, flags=0))
 
     # -----------------------------------------------------------------------

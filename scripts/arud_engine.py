@@ -728,16 +728,72 @@ def word_to_bits(
     return res
 
 
+def is_vowelled(tok: tuple[str, str]) -> bool:
+    return tok[1] in VOWELS and tok[0] not in ("ا", "ى")
+
+
+def is_shadda(tok: tuple[str, str]) -> bool:
+    return SHADDA in tok[1] and tok[1].replace(SHADDA, "") in ("", SUKUN, *VOWELS)
+
+
+def last_waw_alif(toks: list[tuple[str, str]]) -> str:
+    """What a last وا without marks may be. A half can end inside a word (المدوّر: الهَوا * نِ), so it is not always a plural.
+      - "alif": a و with its own vowel, then a long ا. After a kasra, a sukun or ال it cannot be a plural (سِوا, الوا * جِدُ)
+      - "plural or alif": after a fatha (دَعَوا, الهَوا * نِ)
+      - "plural or cut": after an unmarked letter, which has a lost damma or is sakin (كَتَبوا, السَّلوا * نِ)
+      - "plural": anything else (كانوا, قالُوا)"""
+    if len(toks) < 3 or toks[-2:] != [("و", ""), ("ا", "")]:
+        return ""
+    before = toks[-3]
+    if before[0] not in ("ا", "ى") and before[1] in ("\u0650", SUKUN):
+        return "alif"
+    if len(toks) == 4 and before == ("ل", "") and (toks[0] == ("ل", "\u0650") or (toks[0][0] == "ا" and toks[0][1] in ("", "\u064e", "\u0650"))):
+        return "alif"
+    after_al = (
+        len(toks) >= 5
+        and toks[-4] in (("ل", ""), ("ل", SUKUN))
+        and (toks[-5] == ("ل", "\u0650") or (toks[-5][0] == "ا" and toks[-5][1] in ("", "\u064e", "\u0650")))
+    )
+    if (is_vowelled(before) and before[1] == "\u064e") or (is_shadda(before) and after_al):
+        return "plural or alif"
+    if len(toks) >= 4 and before[1] == "" and before[0] not in LONG_VOWEL_LETTERS and (is_vowelled(toks[-4]) or is_shadda(toks[-4])):
+        return "plural or cut"
+    return "plural"
+
+
+def cut_after_wasl(toks: list[tuple[str, str]]) -> bool:
+    """The first letters of a word cut at the end of a half, where only the last one is heard: الد * دَهرِ, اِس * تِرجاعُ.
+    الل is left out: in الل * هِ its second ل has a long vowel."""
+    if toks[-1][1] not in ("", SUKUN) or toks[0][0] != "ا":
+        return False
+    if len(toks) == 2:
+        return toks[0][1] in ("", "\u064f", "\u0650") and toks[1][0] not in LONG_VOWEL_LETTERS | {"ل"}
+    return len(toks) == 3 and toks[0][1] in ("", "\u064e", "\u0650") and toks[1] in (("ل", ""), ("ل", SUKUN)) and toks[2][0] in SUN_LETTERS - {"ل"}
+
+
+def is_cut_prefixed_al(toks: list[tuple[str, str]]) -> bool:
+    """وَال, فَال, كَال, بِال at the end of a half: the noun comes in the next one (بِال * أَنوارِ)."""
+    prefix = toks[0] == ("ب", "\u0650") or (toks[0][0] in "وفك" and toks[0][1] == "\u064e")
+    return len(toks) == 3 and prefix and toks[1] == ("ا", "") and toks[2] in (("ل", ""), ("ل", SUKUN))
+
+
 def hemistich_to_bits(text: str) -> str:
     raw_words = text.split()
     word_toks = [tokenize_word(w) for w in raw_words]
     word_toks = [t for t in word_toks if t]
     if not word_toks:
         return ""
+    for toks in word_toks:
+        if last_waw_alif(toks) == "alif":
+            toks[-2] = ("و", "\u064e")
     out = []
     m = len(word_toks)
+    cut = m > 1 and cut_after_wasl(word_toks[-1])
     for idx, toks in enumerate(word_toks):
-        next_wasl = idx + 1 < m and starts_with_sakin(word_toks[idx + 1])
+        if idx == m - 1 and (cut or is_cut_prefixed_al(toks)):
+            out.append("0" if cut else "10")
+            continue
+        next_wasl = idx + 1 < m and (starts_with_sakin(word_toks[idx + 1]) or (cut and idx == m - 2))
         out.append(word_to_bits(toks, idx == 0, idx == m - 1, next_wasl))
     return "".join(out)
 
@@ -767,7 +823,8 @@ def hemistich_readings(text: str) -> list[str]:
       - a vocalized pronominal هُ/هِ (word len >= 2): lengthened '10' or pausal '0', e.g. واغِلُهُ -> واغِلُهْ
       - a last letter typed without any mark: the same two, e.g. الأَسَد for الأَسَدِ or الأَسَدْ
       - a last و or ي that may be a long vowel or a letter with a lost vowel, e.g. الوَحي
-    In OpenType GSUB, these are compiled as the end tokens `he_ha` and `he_wy`."""
+      - a last وا that may be the plural or belong to a word cut in two, e.g. الهَوا * نِ
+    In OpenType GSUB, these are compiled as the end tokens `he_ha`, `he_wy` and `he_wa`."""
     bits = hemistich_to_bits(text)
     words = [t for t in map(tokenize_word, text.split()) if t]
     if not words or len(words[-1]) < 2:
@@ -778,6 +835,11 @@ def hemistich_readings(text: str) -> list[str]:
         return [bits, bits[:-2] + "0"]
     if d == "" and bits.endswith("0") and (ch not in LONG_VOWEL_LETTERS or is_consonant_end(last)):
         return [bits[:-1] + "10", bits]
+    waw_alif = last_waw_alif(last)
+    if waw_alif == "plural or alif":
+        return [bits, bits[:-1] + "10"]
+    if waw_alif == "plural or cut" and bits.endswith("10"):
+        return [bits, bits[:-2] + "010"]
     if may_be_consonant_end(last) and bits.endswith("110"):
         stem = bits[:-2]
         return [bits, stem + "010", stem + "00"]
@@ -939,9 +1001,11 @@ class ExactMultiMeterDFA:
         self.open_end_sets = [accept_sets[transitions[one][0]] | accept_sets[zero] for zero, one in transitions]
         # The same for a last و or ي with an unmarked letter before it (الوَحي), by the state before that letter
         self.waw_ya_end_sets = [accept_sets[transitions[one][0]] | self.open_end_sets[zero] for zero, one in transitions]
+        # The same for a last وا that is the plural or the middle of a word (كَتَبوا, السَّلوا * نِ)
+        self.waw_alif_end_sets = [accept_sets[transitions[one][0]] | accept_sets[transitions[transitions[zero][1]][0]] for zero, one in transitions]
         # Map each non-empty accept subset to a compact integer ID (1..K) + display meter!
         unique_sets = sorted(
-            {s for s in [*accept_sets, *self.open_end_sets, *self.waw_ya_end_sets] if s},
+            {s for s in [*accept_sets, *self.open_end_sets, *self.waw_ya_end_sets, *self.waw_alif_end_sets] if s},
             key=lambda s: (len(s), sorted(s)),
         )
         self.subset_list = unique_sets
