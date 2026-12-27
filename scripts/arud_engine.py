@@ -438,6 +438,8 @@ def word_to_bits(
             al_before_wasl = True
         elif lam_d not in ("", SUKUN):
             break
+        elif k == 0 and lam_d == "" and rest[0] == ("ا", ""):
+            break  # الاخِرِ: the ل took the vowel of a dropped hamzah, and the ا after it is long
         elif k > 0 and lam_d == "" and SHADDA not in rest[0][1]:
             if len(rest) == 1 or rest[0] == ("ا", "") or rest == [("و", ""), ("ا", "")]:
                 break  # بالي, والاكَ, كالوا: this ل comes before a long vowel, so it has a vowel of its own

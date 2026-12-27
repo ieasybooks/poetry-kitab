@@ -1186,6 +1186,9 @@ def compile_poetry_font():
 
     for c_pref in (*one_prefix_cls, 5, 13):
         p22a_buckets[c_pref].append(([1], [], [], []))  # ignore mid-word!
+    # الاخِرِ: the ل took the vowel of a dropped hamzah, and the ا after it is long
+    p22a_buckets[1].append(([], [4], [2], act_list("1")))
+    p22a_buckets[2].append(([], [4], [2], act_list("")))
     add_al(1, [], ("1",), False)
     add_al(2, [], ("",), False)
     for c0, c1 in prefix_pairs:
@@ -1409,7 +1412,7 @@ def compile_poetry_font():
     p24a_inp = {}
     for li in range(36):
         ch = ARABIC_LETTERS[li]
-        p24a_inp[T[TAG_BARE][li]] = 2 if ch in ("ا", "ى") else 1
+        p24a_inp[T[TAG_BARE][li]] = 2 if ch in ("ا", "ى") else 3 if ch == "آ" else 1  # آ is always 10, except before wasl
         p24a_inp[T[TAG_SUKUN][li]] = 4 if li == waw_li else 3
 
     p24a_bt = {g: 1 for g in madd_set}  # 1 = preceded by IS_MADD
