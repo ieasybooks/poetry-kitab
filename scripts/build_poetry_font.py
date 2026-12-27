@@ -461,6 +461,13 @@ def compile_poetry_font():
         buildCoverage(mfs_he_silent, gmap),    # 6: HE_SILENT_SET
         buildCoverage(mfs_open_end, gmap),     # 7: OPEN_END_SET
     ]
+    # Keep Kitab's own mark sets after ours: its GSUB/GPOS lookups still point at them
+    base = len(mgs.Coverage)
+    mgs.Coverage += gdef.MarkGlyphSetsDef.Coverage
+    for tag in ("GSUB", "GPOS"):
+        for lk in font[tag].table.LookupList.Lookup:
+            if lk.LookupFlag & 0x0010:  # USE_MARK_FILTERING_SET
+                lk.MarkFilteringSet += base
     gdef.MarkGlyphSetsDef = mgs
     if gdef.Version < 0x00010002:
         gdef.Version = 0x00010002
