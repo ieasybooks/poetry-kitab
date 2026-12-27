@@ -314,7 +314,7 @@ def run_arud_mizan_external(ev: HarfBuzzPoetryEvaluator):
     print("\n  Head-to-head vs arud-mizan public leaderboard (Classical 193 verses, meter not given):")
     print("    pyarud 2.0.0     (Python):   Meter 56.5% | Sound 30.4% | Broken 100.0% | Balanced 65.2% | Side 33.9%")
     print("    arud-mizan 0.1.0 (Python):   Meter 82.3% | Sound 84.8% | Broken  58.1% | Balanced 71.4% | Side 35.5%")
-    print(f"    PoetryKitab 1.0  (TTF Font): Meter {100*res_gold['meter_ok']/res_gold['meter_tot']:4.1f}% | "
+    print(f"    PoetryKitab 1.1  (TTF Font): Meter {100*res_gold['meter_ok']/res_gold['meter_tot']:4.1f}% | "
           f"Sound {100*res_gold['sound_ok']/res_gold['sound_tot']:4.1f}% | Broken {100*res_gold['broken_ok']/res_gold['broken_tot']:5.1f}% | "
           f"Balanced {100*res_gold['balanced']:4.1f}% | Side {100*res_gold['side_ok']/res_gold['broken_tot']:4.1f}%")
     print("    GPT-6.2 Sol      (LLM):      Meter 97.6% | Sound 91.2% | Broken  96.8% | Balanced 94.0% | Side 93.5%")

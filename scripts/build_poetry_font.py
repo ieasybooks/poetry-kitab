@@ -76,6 +76,7 @@ def wrap_extension_lookup(subtables, flags: int = 0, markFilterSet: int | None =
         exts.append(ext)
     return buildLookup(exts, flags=flags, markFilterSet=markFilterSet)
 
+FONT_VERSION = "1.100"
 KITAB_SRC = ROOT / "base/Kitab-Regular.woff2"
 UI_FONT_SRC = ROOT / "web/fonts/IBMPlexSansArabic-SemiBold.woff2"
 
@@ -461,6 +462,13 @@ def compile_poetry_font():
         buildCoverage(mfs_he_silent, gmap),    # 6: HE_SILENT_SET
         buildCoverage(mfs_open_end, gmap),     # 7: OPEN_END_SET
     ]
+    # Keep Kitab's own mark sets after ours: its GSUB/GPOS lookups still point at them
+    base = len(mgs.Coverage)
+    mgs.Coverage += gdef.MarkGlyphSetsDef.Coverage
+    for tag in ("GSUB", "GPOS"):
+        for lk in font[tag].table.LookupList.Lookup:
+            if lk.LookupFlag & 0x0010:  # USE_MARK_FILTERING_SET
+                lk.MarkFilteringSet += base
     gdef.MarkGlyphSetsDef = mgs
     if gdef.Version < 0x00010002:
         gdef.Version = 0x00010002
@@ -2091,7 +2099,8 @@ def compile_poetry_font():
     add_feature("ss03", [ss03_idx])
 
     # Update font metadata
-    update_name_table(font, "Poetry Kitab", "Poetry Kitab Regular", "PoetryKitab-Regular", "1.000")
+    update_name_table(font, "Poetry Kitab", "Poetry Kitab Regular", "PoetryKitab-Regular", FONT_VERSION)
+    font["head"].fontRevision = float(FONT_VERSION)
 
     # Save TTF & WOFF2!
     dist_dir = ROOT / "dist"
