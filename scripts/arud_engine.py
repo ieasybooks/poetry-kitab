@@ -879,7 +879,7 @@ def build_exact_dfa(submeter_langs: dict[str, set[str]]) -> ExactMultiMeterDFA:
 
 
 def evaluate_dev():
-    ROOT = Path("/home/alifadel/repositories/poetry-kitab")
+    ROOT = Path(__file__).resolve().parents[1]
     dev_poems = json.load(open(ROOT / "data/dev_poems.json", encoding="utf-8"))
 
     sub_langs = build_submeter_languages()

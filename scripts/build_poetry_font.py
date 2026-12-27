@@ -37,9 +37,8 @@ from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import otTables as ot
 from fontTools.ttLib.tables._g_l_y_f import Glyph
 
-ROOT = Path("/home/alifadel/repositories/poetry-kitab")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, "/home/alifadel/repositories/tashkeel-kitab/scripts")
 
 from arud_engine import (
     ARABIC_LETTERS,
@@ -52,7 +51,7 @@ from arud_engine import (
     build_exact_dfa,
     build_submeter_languages,
 )
-from build_font import (
+from gsub_helpers import (
     build_chunked_chain_subtables,
     make_chain_fmt2_subtable,
     make_mult_lookup,
@@ -70,8 +69,8 @@ def wrap_extension_lookup(subtables, flags: int = 0, markFilterSet: int | None =
         exts.append(ext)
     return buildLookup(exts, flags=flags, markFilterSet=markFilterSet)
 
-KITAB_SRC = Path("/home/alifadel/repositories/tashkeel-kitab/base/Kitab-Regular.woff2")
-UI_FONT_SRC = Path("/home/alifadel/repositories/tashkeel-kitab/web/fonts/IBMPlexSansArabic-SemiBold.woff2")
+KITAB_SRC = ROOT / "base/Kitab-Regular.woff2"
+UI_FONT_SRC = ROOT / "web/fonts/IBMPlexSansArabic-SemiBold.woff2"
 
 assert len(ARABIC_LETTERS) == 36 and len(set(ARABIC_LETTERS)) == 36
 LETTER_TO_IDX = {ch: i for i, ch in enumerate(ARABIC_LETTERS)}
@@ -857,7 +856,8 @@ def compile_poetry_font():
         add_exact_word_rule(w, _ana_acts, require_midline=True)
 
     # 2.1e: الذي / التي / الذين / اللاتي / اللائي / اللواتي (+ prefixes!)
-    for w in SINGLE_LAM_REL:
+    # Longest first: the guards of الذي would otherwise block الذين (and set order changes per run)
+    for w in sorted(SINGLE_LAM_REL, key=lambda w: (-len(w), w)):
         def _rel_acts(combo, w=w):
             if w.startswith("لل"):
                 # لِ (1) + ل (01) -> rest handled by normal rules!

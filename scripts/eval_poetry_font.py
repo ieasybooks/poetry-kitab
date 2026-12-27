@@ -23,7 +23,7 @@ from pathlib import Path
 import uharfbuzz as hb
 from fontTools.ttLib import TTFont
 
-ROOT = Path("/home/alifadel/repositories/poetry-kitab")
+ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from arud_engine import AR_SET, METER_EN_TO_AR
@@ -340,11 +340,18 @@ def run_feature_checks(ev: HarfBuzzPoetryEvaluator):
 
 
 def main():
+    if not (ROOT / "data/test_poems.json").exists():
+        raise SystemExit("Missing data/test_poems.json. Run scripts/prepare_data.py first.")
+    has_external = (ROOT / "data/arud_mizan/fasih_items.json").exists()
     ttf_path = ROOT / "dist/PoetryKitab.ttf"
     ev = HarfBuzzPoetryEvaluator(ttf_path)
     r1 = run_heldout_shawared(ev)
-    r2 = run_arud_mizan_external(ev)
+    r2 = run_arud_mizan_external(ev) if has_external else None
     run_feature_checks(ev)
+    if r2 is None:
+        print("\nSkipped the arud-mizan benchmark: data/arud_mizan/ is not in this repository.")
+        print("dist/benchmark_results.json was left unchanged.")
+        return
     out = ROOT / "dist/benchmark_results.json"
     out.write_text(json.dumps({"shawared_heldout": r1, "arud_mizan_external": r2}, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\nSaved full benchmark results to {out}")

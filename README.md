@@ -66,8 +66,17 @@ Evaluated end-to-end by shaping unseen classical verses directly through `uharfb
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python "fonttools[woff]" uharfbuzz brotli
 .venv/bin/python scripts/build_poetry_font.py
+```
+
+The build needs only this repository. To run the evaluation, clone the poem corpus next to it first (or set `SHAWARED_DIR` to its path):
+
+```sh
+git clone --depth 1 https://github.com/ieasybooks/shawared.git ../shawared
+.venv/bin/python scripts/prepare_data.py
 .venv/bin/python scripts/eval_poetry_font.py
 ```
+
+The `arud-mizan` benchmark is skipped unless its data is in `data/arud_mizan/`.
 
 Build the website locally:
 
