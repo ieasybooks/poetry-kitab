@@ -62,6 +62,7 @@ SUBMETER_PRIORITY = [
     "sari",
     "kamil_tam",
     "rajaz_majzu",
+    "mujtath",  # before the short al-Kamil: the same beats come from a good zihaf here
     "kamil_majzu",
     "hazaj",
     "wafir_tam",
@@ -76,7 +77,6 @@ SUBMETER_PRIORITY = [
     "madid",
     "mutadarik_tam",
     "mutadarik_majzu",
-    "mujtath",
     "muqtadab",
     "muqtadab_mash",
     "mudari",
@@ -806,7 +806,7 @@ def build_submeter_languages() -> dict[str, set[str]]:
     FAILATUN_KAFF = [*FAILATUN_HASHW, "101101"]  # سالم + مخبون + مكفوف (الكف صالح: أهدى سبيل ص ٣٢)
 
     MUFAALATUN_HASHW = ["1101110", "1101010", "110101"]  # سالم + معصوب + منقوص (النقص صالح: العقد الفريد ٦/٣٠٠)
-    MUTAFAILUN_HASHW = ["1110110", "1010110"]
+    MUTAFAILUN_HASHW = ["1110110", "1010110", "110110"]  # سالم + مضمر + موقوص (الوقص صالح: أهدى سبيل ص ٤٣)
     MAFULATU_HASHW = ["1010101", "101101", "110101"]
 
     def add(form: str, hashw: list[list[str]], endings: dict[str, list[str]], expand=expand_patterns):
@@ -837,10 +837,10 @@ def build_submeter_languages() -> dict[str, set[str]]:
 
     # 5. الكامل (تام vs مجزوء)
     add("kamil_tam", [MUTAFAILUN_HASHW, MUTAFAILUN_HASHW], {
-        "sahih": ["1110110", "1010110"], "maqtu": ["111010", "101010"], "ahadhdh": ["1110"], "mudmar": ["1010"],
+        "sahih": MUTAFAILUN_HASHW, "maqtu": ["111010", "101010"], "ahadhdh": ["1110"], "mudmar": ["1010"],
     })
     add("kamil_majzu", [MUTAFAILUN_HASHW], {
-        "sahih": ["1110110", "1010110"], "muraffal": ["111011010", "101011010"],
+        "sahih": MUTAFAILUN_HASHW, "muraffal": ["111011010", "101011010"],
         "mudhayyal": ["11101100", "10101100"], "maqtu": ["111010", "101010"],
     })
 
