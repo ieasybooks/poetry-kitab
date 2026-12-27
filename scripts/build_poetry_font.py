@@ -76,6 +76,7 @@ def wrap_extension_lookup(subtables, flags: int = 0, markFilterSet: int | None =
         exts.append(ext)
     return buildLookup(exts, flags=flags, markFilterSet=markFilterSet)
 
+FONT_VERSION = "1.100"
 KITAB_SRC = ROOT / "base/Kitab-Regular.woff2"
 UI_FONT_SRC = ROOT / "web/fonts/IBMPlexSansArabic-SemiBold.woff2"
 
@@ -2098,7 +2099,8 @@ def compile_poetry_font():
     add_feature("ss03", [ss03_idx])
 
     # Update font metadata
-    update_name_table(font, "Poetry Kitab", "Poetry Kitab Regular", "PoetryKitab-Regular", "1.000")
+    update_name_table(font, "Poetry Kitab", "Poetry Kitab Regular", "PoetryKitab-Regular", FONT_VERSION)
+    font["head"].fontRevision = float(FONT_VERSION)
 
     # Save TTF & WOFF2!
     dist_dir = ROOT / "dist"
