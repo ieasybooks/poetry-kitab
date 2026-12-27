@@ -805,7 +805,7 @@ def build_submeter_languages() -> dict[str, set[str]]:
     FAILATUN_HASHW = ["1011010", "111010"]
     FAILATUN_KAFF = [*FAILATUN_HASHW, "101101"]  # سالم + مخبون + مكفوف (الكف صالح: أهدى سبيل ص ٣٢)
 
-    MUFAALATUN_HASHW = ["1101110", "1101010"]
+    MUFAALATUN_HASHW = ["1101110", "1101010", "110101"]  # سالم + معصوب + منقوص (النقص صالح: العقد الفريد ٦/٣٠٠)
     MUTAFAILUN_HASHW = ["1110110", "1010110"]
     MAFULATU_HASHW = ["1010101", "101101", "110101"]
 
