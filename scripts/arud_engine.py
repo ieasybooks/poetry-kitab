@@ -852,13 +852,13 @@ def build_submeter_languages() -> dict[str, set[str]]:
     add("rajaz_tam", [MUSTAF_RAJAZ, MUSTAF_RAJAZ], MUSTAF_ENDINGS)
     add("rajaz_majzu", [MUSTAF_HASHW], MUSTAF_ENDINGS)
 
-    # 8. الرمل (تام vs مجزوء)
-    add("ramal_tam", [FAILATUN_HASHW, FAILATUN_HASHW], {
+    # 8. الرمل (تام vs مجزوء)، والكف فيه صالح: العقد الفريد ٦/٣١١
+    add("ramal_tam", [FAILATUN_KAFF, FAILATUN_KAFF], {
         "sahih": ["1011010", "111010"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100", "11100"],
-    })
-    add("ramal_majzu", [FAILATUN_HASHW], {
+    }, expand_with_muaqabah)
+    add("ramal_majzu", [FAILATUN_KAFF], {
         "sahih": ["1011010", "111010"], "musabbagh": ["10110100", "1110100"], "mahdhuf": ["10110", "1110"], "maqsur": ["101100"],
-    })
+    }, expand_with_muaqabah)
 
     # 9. السريع (the last two are المشطور)
     add("sari", [MUSTAF_HASHW, MUSTAF_HASHW], {
