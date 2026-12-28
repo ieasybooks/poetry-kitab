@@ -10,7 +10,7 @@ rmSync(outDir, { recursive: true, force: true });
 mkdirSync(join(outDir, "fonts"), { recursive: true });
 
 // Copy static web files
-for (const file of ["index.html", "style.css", "app.js", "_headers", "demo-poster.png"]) {
+for (const file of ["index.html", "style.css", "app.js", "favicon.svg", "_headers", "demo-poster.png"]) {
   cpSync(join(root, "web", file), join(outDir, file));
 }
 for (const fontFile of [
@@ -34,6 +34,7 @@ const required = [
   "index.html",
   "style.css",
   "app.js",
+  "favicon.svg",
   "_headers",
   "PoetryKitab.ttf",
   "PoetryKitab.woff2",
