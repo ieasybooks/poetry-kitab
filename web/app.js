@@ -68,6 +68,30 @@
   cmpAuto.addEventListener('input', () => syncText(cmpAuto.value, cmpAuto));
   cmpPlain.addEventListener('input', () => syncText(cmpPlain.value, cmpPlain));
 
+  // Synchronized diff-style scrolling between side-by-side comparison panes (vertical + horizontal)
+  let scrollDriver = null;
+  let scrollResetRaf = 0;
+  function syncCompareScroll(from, to) {
+    if (scrollDriver && scrollDriver !== from) return;
+    scrollDriver = from;
+    const maxFromY = from.scrollHeight - from.clientHeight;
+    const maxToY = to.scrollHeight - to.clientHeight;
+    to.scrollTop = maxFromY > 0 && maxToY > 0 ? (from.scrollTop / maxFromY) * maxToY : from.scrollTop;
+    to.scrollLeft = from.scrollLeft;
+    cancelAnimationFrame(scrollResetRaf);
+    scrollResetRaf = requestAnimationFrame(() => {
+      scrollResetRaf = requestAnimationFrame(() => {
+        scrollDriver = null;
+      });
+    });
+  }
+  for (const [from, to] of [[cmpAuto, cmpPlain], [cmpPlain, cmpAuto]]) {
+    from.addEventListener('wheel', () => { scrollDriver = from; }, { passive: true });
+    from.addEventListener('touchstart', () => { scrollDriver = from; }, { passive: true });
+    from.addEventListener('pointerdown', () => { scrollDriver = from; }, { passive: true });
+    from.addEventListener('scroll', () => syncCompareScroll(from, to), { passive: true });
+  }
+
   document.querySelectorAll('[data-scene]').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('[data-scene]').forEach((b) => b.classList.remove('active'));
